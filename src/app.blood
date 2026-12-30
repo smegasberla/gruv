@@ -1,0 +1,1718 @@
+namespace gruv
+
+/// Pure layout numbers shared by key/mouse routing and frame painting.
+pub fn effective_sidebar_w(a: App) -> u64 {
+    if a.sidebar.visible && a.cols >= 100 {
+        std.num.min<u64>(a.sidebar.width, a.cols / 3)
+    } else {
+        0
+    }
+}
+
+pub fn editor_origin_x(a: App) -> u64 {
+    let sw = effective_sidebar_w(a)
+    if sw > 0 { sw + 1 } else { 0 }
+}
+
+/// Width in columns of one Trail Bar pill; shared by paint_trail and mouse hit-testing.
+pub fn trail_pill_width(name_w: u64, dirty: bool) -> u64 {
+    name_w + 5 + if dirty { 2 } else { 0 }
+}
+
+pub fn code_origin_x(a: App) -> u64 {
+    editor_origin_x(a) + 10
+}
+
+pub fn code_view_w(a: App) -> u64 {
+    let cx = code_origin_x(a)
+    if a.cols > cx { a.cols - cx } else { 0 }
+}
+
+pub fn code_view_h(a: App) -> u64 {
+    if a.rows > 3 { a.rows - 3 } else { 0 }
+}
+
+pub fn fkey(n: u64) -> u32 {
+    terminal.KEY_F1 + (n - 1).to_u32()
+}
+
+pub struct App {
+    pub buffers: Vec<Buffer> = []
+    pub active: u64 = 0
+    pub themes: Vec<ThemeDef> = []
+    pub theme_id: str = "ember-darkroom"
+    pub theme_name: str = "Ember Darkroom"
+    pub palette: Palette = Palette {}
+    pub custom_theme_dirs: Vec<str> = []
+    pub sidebar: Sidebar
+    pub sidebar_focus: bool = false
+    pub status: str = ""
+    pub quit_armed: bool = false
+    pub close_armed: bool = false
+    pub untitled_seq: u64 = 1
+    pub cols: u64 = 120
+    pub rows: u64 = 40
+    pub clipboard: str = ""
+    pub osc52_clipboard: str = ""
+    pub thumb_active: bool = false
+    pub kitty_keys: bool = false
+    pub find_open: bool = false
+    pub find_replace_mode: bool = false
+    pub find_query: str = ""
+    pub find_replace: str = ""
+    pub find_caret_mem: u64 = 0
+    pub last_find_query: str = ""
+    pub highlight_matches: bool = false
+    pub lens_open: bool = false
+    pub lens_query: str = ""
+    pub lens_sel: u64 = 0
+    pub lens_scroll: u64 = 0
+    pub lens_rows: Vec<TreeRow> = []
+    pub rename_open: bool = false
+    pub rename_old: str = ""
+    pub rename_buf: str = ""
+    pub side_prompt_mode: u8 = 0
+    pub side_prompt: str = ""
+    pub side_prompt_prev_focus: bool = false
+    pub side_prompt_prev_vis: bool = false
+    pub side_target: str = ""
+    pub side_delete_armed: bool = false
+    pub mouse_dragging: bool = false
+    pub cmd_open: bool = false
+    pub cmd_query: str = ""
+    pub cmd_sel: u64 = 0
+    pub cmd_scroll: u64 = 0
+    pub cmd_items: Vec<CmdDef> = []
+    pub comp_open: bool = false
+    pub comp_manual: bool = false
+    pub comp_prefix: str = ""
+    pub comp_sel: u64 = 0
+    pub comp_scroll: u64 = 0
+    pub comp_all: Vec<CompEntry> = []
+    pub comp_items: Vec<CompEntry> = []
+    pub comp_auto_now: bool = false
+    pub comp_explicit_now: bool = false
+    pub lsp_hover_now: bool = false
+    pub lsp_def_now: bool = false
+    pub lsp_restart_req: bool = false
+    pub hover_open: bool = false
+    pub hover_text: str = ""
+    pub lsp_status: str = ""
+    pub diagnostics: Map<str, Vec<DiagEntry>> = Map.new()
+}
+
+pub fn App.new(root: str) -> App {
+    App { sidebar: Sidebar.new(root), themes: builtin_themes(), palette: pal() }
+}
+
+pub fn App.resize(mut a: App, cols: u64, rows: u64) {
+    a.cols = cols
+    a.rows = rows
+}
+
+pub fn App.focus_sidebar(mut a: App) needs { std.sys.Fs } {
+    if !a.sidebar.visible {
+        a.sidebar.visible = true
+        a.sidebar.rebuild()
+    }
+    a.sidebar_focus = true
+    a.status = ""
+    a.close_armed = false
+    a.thumb_active = false
+}
+
+pub fn App.focus_editor(mut a: App) {
+    a.sidebar_focus = false
+    a.side_prompt_mode = 0
+    a.side_delete_armed = false
+    a.status = ""
+    a.close_armed = false
+}
+
+pub fn App.toggle_sidebar_focus(mut a: App) needs { std.sys.Fs } {
+    if a.sidebar_focus && a.sidebar.visible {
+        a.focus_editor()
+    } else {
+        a.focus_sidebar()
+    }
+}
+
+pub fn App.toggle_sidebar_visible(mut a: App) needs { std.sys.Fs } {
+    if a.sidebar.visible {
+        a.sidebar.visible = false
+        a.sidebar_focus = false
+        a.status = ""
+    } else {
+        a.focus_sidebar()
+    }
+}
+
+pub fn App.reveal_in_sidebar(mut a: App, path: str) needs { std.sys.Fs } {
+    let root = a.sidebar.root
+    let p = std.path.parent(path) ?? ""
+    while p.len() > root.len() {
+        a.sidebar.expanded.insert(p.clone())
+        p = std.path.parent(p) ?? ""
+    }
+    if p.len() > 0 { a.sidebar.expanded.insert(p) }
+    if a.sidebar.visible { a.sidebar.rebuild() }
+}
+
+pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+    let abs = std.path.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    let i: u64 = 0
+    while i < a.buffers.len() {
+        if a.buffers[i].path == abs {
+            a.active = i
+            a.sidebar_focus = false
+            a.status = ""
+            a.close_armed = false
+            a.ensure_active_visible()
+            return true
+        }
+        i += 1
+    }
+    let is_dir_path = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(abs))?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if is_dir_path {
+        a.sidebar.filter = ""
+        a.reveal_in_sidebar(abs)
+        a.sidebar.expanded.insert(abs.clone())
+        a.sidebar.rebuild()
+        let k: u64 = 0
+        while k < a.sidebar.rows.len() {
+            if a.sidebar.rows[k].path == abs {
+                a.sidebar.sel = k
+                break
+            }
+            k += 1
+        }
+        a.focus_sidebar()
+        a.sidebar.scroll_into_view(code_view_h(a))
+        a.status = "folder ${buffer_name_of(abs)} expanded"
+        return false
+    }
+    let text = ""
+    if std.sys.Fs.exists(abs) catch { std.sys.IoError { .. } => false } {
+        let opt: Option<str> = try std.sys.Fs.read_text(abs)
+        match opt {
+            .Some(t) => text = t.replace("\r\n", "\n"),
+            .None => {
+                a.status = "cannot open (unreadable or not utf-8): ${buffer_name_of(abs)}"
+                return false
+            },
+        }
+    }
+    let b = Buffer.new(abs, text)
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = ""
+    a.close_armed = false
+    a.ensure_active_visible()
+    a.reveal_in_sidebar(abs)
+    true
+}
+
+priv fn buffer_name_of(path: str) -> str {
+    match (try std.path.file_name(path)) {
+        .Ok(n) => n,
+        .Err(_) => path.clone(),
+    }
+}
+
+pub fn App.ensure_active_visible(mut a: App) {
+    if a.buffers.is_empty() { return }
+    if a.active >= a.buffers.len() { a.active = a.buffers.len() - 1 }
+    a.buffers[a.active].ensure_visible(code_view_w(a), code_view_h(a))
+}
+
+pub fn App.new_untitled(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
+pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
+    if a.buffers.is_empty() { return false }
+    let i = a.active
+    let text = a.buffers[i].doc.to_str()
+    let path = a.buffers[i].path.clone()
+    let nm = a.buffers[i].display_name()
+    match (try std.sys.Fs.write(path, std.bytes.of_str(text))) {
+        .Ok(_) => {
+            a.buffers[i].mark_saved()
+            if a.sidebar.visible { a.sidebar.rebuild() }
+            a.status = "saved ${nm}"
+            true
+        },
+        .Err(_) => {
+            a.status = "save failed: ${nm}"
+            false
+        },
+    }
+}
+
+pub fn App.close_active(mut a: App) {
+    if a.buffers.is_empty() { return }
+    let i = a.active
+    if a.buffers[i].is_dirty() && !a.close_armed {
+        a.close_armed = true
+        let nm = a.buffers[i].display_name()
+        a.status = "${nm} unsaved — Ctrl+W again to discard, Ctrl+S to save"
+        return
+    }
+    let _ = a.buffers.remove(i) catch { std.NotFound { .. } => return }
+    a.close_armed = false
+    a.quit_armed = false
+    if a.buffers.is_empty() {
+        a.new_untitled()
+        a.status = "buffer closed"
+    } else {
+        if a.active >= a.buffers.len() { a.active = a.buffers.len() - 1 }
+        a.status = ""
+        a.ensure_active_visible()
+    }
+}
+
+pub fn App.switch_by(mut a: App, delta: i64) {
+    let n = a.buffers.len()
+    if n == 0 { return }
+    let nn = n.to_i64()
+    let next = (a.active.to_i64() + delta) % nn
+    let fixed = if next < 0 { next + nn } else { next }
+    a.active = fixed.to_u64()
+    a.sidebar_focus = false
+    a.status = ""
+    a.close_armed = false
+    a.thumb_active = false
+    a.ensure_active_visible()
+}
+
+pub fn App.request_quit(mut a: App) -> bool {
+    let dirty_count: u64 = 0
+    let i: u64 = 0
+    while i < a.buffers.len() {
+        if a.buffers[i].is_dirty() { dirty_count += 1 }
+        i += 1
+    }
+    if dirty_count == 0 || a.quit_armed { return true }
+    a.quit_armed = true
+    a.status = "${dirty_count} unsaved buffer(s) — Ctrl+Q again to quit without saving"
+    false
+}
+
+priv fn push_clipboard(mut a: App, text: str) {
+    a.clipboard = text.clone()
+    let raw: [u8] = text
+    let clip_raw = if raw.len() > 4096 { raw[0..4096] } else { raw }
+    a.osc52_clipboard = std.enc.base64_str(clip_raw, .Standard)
+}
+
+// ---------------------------------------------------------------------------
+// Find & replace
+// ---------------------------------------------------------------------------
+
+priv fn byte_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn eq_ignore_ascii_case(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len() != bb.len() { return false }
+    let i: u64 = 0
+    while i < ab.len() {
+        if byte_lower(ab[i]) != byte_lower(bb[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+fn find_matches(text: str, query: str, mut out: Vec<u64>) {
+    out.clear()
+    if query.is_empty() { return }
+    let tb: [u8] = text
+    let qb: [u8] = query
+    let ql = qb.len()
+    let i: u64 = 0
+    while i + ql <= tb.len() {
+        let k: u64 = 0
+        while k < ql && byte_lower(tb[i + k]) == byte_lower(qb[k]) { k += 1 }
+        if k == ql {
+            out.push(i)
+            i += ql
+        } else {
+            i += 1
+        }
+    }
+}
+
+pub fn App.live_find(mut a: App) {
+    a.last_find_query = a.find_query.clone()
+    a.highlight_matches = !a.find_query.is_empty()
+    if a.buffers.is_empty() { return }
+    if a.find_query.is_empty() { return }
+    let i = a.active
+    let text = a.buffers[i].doc.to_str()
+    let matches: Vec<u64> = []
+    find_matches(text, a.find_query, mut matches)
+    if matches.is_empty() {
+        a.status = "no matches for '${a.find_query}'"
+        return
+    }
+    let chosen = matches[0]
+    let chosen_idx: u64 = 0
+    let k: u64 = 0
+    while k < matches.len() {
+        if matches[k] >= a.find_caret_mem {
+            chosen = matches[k]
+            chosen_idx = k
+            break
+        }
+        k += 1
+    }
+    let ql = a.find_query.len()
+    a.buffers[i].set_caret(chosen + ql, false)
+    a.buffers[i].anchor = chosen
+    a.buffers[i].ensure_visible(code_view_w(a), code_view_h(a))
+    a.status = "${chosen_idx + 1}/${matches.len()} matches"
+}
+
+pub fn App.find_step(mut a: App, forward: bool) {
+    let q = if !a.find_query.is_empty() { a.find_query.clone() } else { a.last_find_query.clone() }
+    if q.is_empty() || a.buffers.is_empty() { return }
+    let i = a.active
+    let text = a.buffers[i].doc.to_str()
+    let matches: Vec<u64> = []
+    find_matches(text, q, mut matches)
+    if matches.is_empty() {
+        a.status = "no matches"
+        return
+    }
+    let ql = q.len()
+    let s = a.buffers[i].sel_start()
+    let e = a.buffers[i].sel_end()
+    let chosen = matches[0]
+    let chosen_idx: u64 = 0
+    if forward {
+        let k: u64 = 0
+        let found = false
+        while k < matches.len() {
+            if matches[k] >= e {
+                chosen = matches[k]
+                chosen_idx = k
+                found = true
+                break
+            }
+            k += 1
+        }
+        if !found {
+            chosen = matches[0]
+            chosen_idx = 0
+        }
+        let _ = found
+    } else {
+        let found = false
+        let k = matches.len()
+        while k > 0 {
+            k -= 1
+            if matches[k] < s {
+                chosen = matches[k]
+                chosen_idx = k
+                found = true
+                break
+            }
+        }
+        if !found {
+            chosen = matches[matches.len() - 1]
+            chosen_idx = matches.len() - 1
+        }
+    }
+    a.last_find_query = q
+    a.highlight_matches = true
+    a.buffers[i].set_caret(chosen + ql, false)
+    a.buffers[i].anchor = chosen
+    a.buffers[i].ensure_visible(code_view_w(a), code_view_h(a))
+    a.status = "${chosen_idx + 1}/${matches.len()} matches"
+}
+
+pub fn App.find_replace_current(mut a: App) {
+    if a.buffers.is_empty() || a.find_query.is_empty() { return }
+    let i = a.active
+    let s = a.buffers[i].sel_start()
+    let e = a.buffers[i].sel_end()
+    let txt = a.buffers[i].doc.to_str()
+    if e > s && eq_ignore_ascii_case(txt[s..e], a.find_query) {
+        let rep = a.find_replace.clone()
+        a.buffers[i].insert_text(rep)
+    }
+    a.find_step(true)
+}
+
+pub fn App.find_replace_all(mut a: App) -> u64 {
+    if a.buffers.is_empty() || a.find_query.is_empty() { return 0 }
+    let i = a.active
+    let text = a.buffers[i].doc.to_str()
+    let matches: Vec<u64> = []
+    find_matches(text, a.find_query, mut matches)
+    if matches.is_empty() { return 0 }
+    let ql = a.find_query.len()
+    let out = ""
+    let prev: u64 = 0
+    for m in matches {
+        out.push(text[prev..m])
+        out.push(a.find_replace)
+        prev = m + ql
+    }
+    out.push(text[prev..text.len()])
+    let n = matches.len()
+    a.buffers[i].replace_span(0, text.len(), out, 0, 0)
+    a.status = "replaced ${n} occurrence(s) — Ctrl+Z to undo"
+    n
+}
+
+// ---------------------------------------------------------------------------
+// Quick Open Lens
+// ---------------------------------------------------------------------------
+
+pub fn App.open_lens(mut a: App) needs { std.sys.Fs } {
+    a.lens_open = true
+    a.lens_query = ""
+    a.lens_sel = 0
+    a.lens_scroll = 0
+    a.find_open = false
+    a.rename_open = false
+    a.lens_refresh()
+}
+
+pub fn App.lens_refresh(mut a: App) needs { std.sys.Fs } {
+    let q = a.lens_query
+    let rows = fuzzy_project_files(a.sidebar.root, q, 60)
+    a.lens_rows = move rows
+    a.lens_sel = 0
+    a.lens_scroll = 0
+}
+
+pub fn App.lens_open_selected(mut a: App) needs { std.sys.Fs } {
+    if a.lens_sel >= a.lens_rows.len() {
+        a.lens_open = false
+        return
+    }
+    let path = a.lens_rows[a.lens_sel].path.clone()
+    a.lens_open = false
+    let _ = a.open_path(path)
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar prompts (new / rename / delete files)
+// ---------------------------------------------------------------------------
+
+pub fn App.start_new_file_prompt(mut a: App) needs { std.sys.Fs } {
+    a.side_prompt_prev_focus = a.sidebar_focus
+    a.side_prompt_prev_vis = a.sidebar.visible
+    if !a.sidebar.visible {
+        a.sidebar.visible = true
+        a.sidebar.rebuild()
+    }
+    a.sidebar_focus = true
+    a.close_completion()
+    a.lens_open = false
+    a.find_open = false
+    a.rename_open = false
+    a.cmd_open = false
+    a.side_prompt_mode = 1
+    a.side_prompt = ""
+    a.side_delete_armed = false
+    a.status = ""
+}
+
+priv fn cancel_side_prompt(mut a: App) {
+    a.side_prompt_mode = 0
+    a.side_prompt = ""
+    if !a.side_prompt_prev_vis {
+        a.sidebar.visible = false
+    }
+    a.sidebar_focus = a.side_prompt_prev_focus
+}
+
+priv fn start_rename_file_prompt(mut a: App) {
+    if a.sidebar.sel >= a.sidebar.rows.len() { return }
+    let r = a.sidebar.rows[a.sidebar.sel]
+    if r.path == a.sidebar.root { return }
+    a.side_prompt_mode = 2
+    a.side_prompt = r.name.clone()
+    a.side_target = r.path.clone()
+    a.side_delete_armed = false
+    a.status = ""
+}
+
+priv fn commit_side_prompt(mut a: App) needs { std.sys.Fs } {
+    let mode = a.side_prompt_mode
+    a.side_prompt_mode = 0
+    let prev_vis = a.side_prompt_prev_vis
+    let prev_focus = a.side_prompt_prev_focus
+    let name = std.text.trim(a.side_prompt)
+    a.side_prompt = ""
+    if mode == 1 {
+        if name.is_empty() {
+            if !prev_vis { a.sidebar.visible = false }
+            a.sidebar_focus = prev_focus
+            return
+        }
+        let full = if name.starts_with("/") { name.clone() } else { std.path.join(a.sidebar.root, name) }
+        let ex = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { .. } => false }
+        if ex {
+            if !prev_vis { a.sidebar.visible = false }
+            a.sidebar_focus = prev_focus
+            a.status = "already exists: ${name} (not overwritten)"
+            return
+        }
+        if name.ends_with("/") {
+            let ok = try { std.sys.Fs.make_dir_all(full)?; true } catch { std.sys.IoError { .. } => false }
+            if !prev_vis { a.sidebar.visible = false }
+            a.sidebar_focus = prev_focus
+            if ok {
+                a.sidebar.rebuild()
+                a.status = "created folder ${name}"
+            } else {
+                a.status = "could not create folder ${name}"
+            }
+            return
+        }
+        let parent = std.path.parent(full) ?? a.sidebar.root
+        let mk = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+        if !mk {
+            a.status = "could not create parent folder"
+            return
+        }
+        match (try std.sys.Fs.write(full, std.bytes.of_str(""))) {
+            .Ok(_) => {
+                a.sidebar.rebuild()
+                if !prev_vis { a.sidebar.visible = false }
+                a.sidebar_focus = prev_focus
+                a.status = "created ${name}"
+                let _ = a.open_path(full)
+            },
+            .Err(_) => {
+                a.status = "could not create file ${name}"
+            },
+        }
+    } else if mode == 2 {
+        if name.is_empty() { return }
+        let old = a.side_target.clone()
+        let parent = std.path.parent(old) ?? a.sidebar.root
+        let newp = std.path.join(parent, name)
+        let rn = try { std.sys.Fs.rename(old, newp)?; true } catch { std.sys.IoError { .. } => false }
+        if !rn {
+            a.status = "rename failed for ${name}"
+            return
+        }
+        let prefix = "${old}/"
+        for i in 0..a.buffers.len() {
+            let bp = a.buffers[i].path.clone()
+            if bp == old {
+                a.buffers[i].refresh_language(newp)
+            } else if bp.starts_with(prefix) {
+                a.buffers[i].path = "${newp}/${bp[prefix.len()..bp.len()]}"
+            }
+        }
+        a.sidebar.rebuild()
+        a.status = "renamed to ${name}"
+    }
+}
+
+priv fn delete_selected_sidebar_file(mut a: App) needs { std.sys.Fs } {
+    if a.sidebar.sel >= a.sidebar.rows.len() { return }
+    let r = a.sidebar.rows[a.sidebar.sel]
+    if r.path == a.sidebar.root {
+        a.status = "cannot delete project root"
+        a.side_delete_armed = false
+        return
+    }
+    let is_dir = r.is_dir
+    if !a.side_delete_armed {
+        a.side_delete_armed = true
+        a.status = if is_dir {
+            "press Delete again to delete empty folder ${r.name}"
+        } else {
+            "press Delete again to permanently delete ${r.name} (Esc cancels)"
+        }
+        return
+    }
+    a.side_delete_armed = false
+    let path = r.path.clone()
+    let nm = r.name.clone()
+    let ok = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    if ok {
+        a.sidebar.rebuild()
+        a.status = "deleted ${nm} (open buffers stay in memory)"
+    } else if is_dir {
+        a.status = "folder ${nm} not empty — only empty folders are deleted"
+    } else {
+        a.status = "delete failed: ${nm}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paste & identifier rename
+// ---------------------------------------------------------------------------
+
+pub fn App.handle_paste_text(mut a: App, raw_text: str) needs { std.sys.Fs } {
+    if a.cmd_open {
+        a.cmd_query.push(raw_text.replace("\n", "").replace("\r", ""))
+        a.cmd_refresh()
+        return
+    }
+    a.close_completion()
+    if a.lens_open {
+        a.lens_query.push(raw_text.replace("\n", "").replace("\r", ""))
+        a.lens_refresh()
+        return
+    }
+    if a.rename_open {
+        a.rename_buf.push(raw_text.replace("\n", "").replace(" ", ""))
+        return
+    }
+    if a.find_open && !a.sidebar_focus {
+        let clean = raw_text.replace("\n", "").replace("\r", "")
+        if a.find_replace_mode {
+            a.find_replace.push(clean)
+        } else {
+            a.find_query.push(clean)
+            a.live_find()
+        }
+        return
+    }
+    if a.side_prompt_mode != 0 {
+        a.side_prompt.push(raw_text.replace("\n", "").replace("\r", "").replace(" ", ""))
+        return
+    }
+    if a.sidebar_focus && a.sidebar.visible {
+        if false {
+            a.sidebar.filter.push(raw_text.replace("\n", " ").replace("\r", " "))
+            a.sidebar.sel = 0
+            a.sidebar.rebuild()
+            a.sidebar.scroll_into_view(code_view_h(a))
+        }
+        return
+    }
+    if a.buffers.is_empty() { return }
+    a.buffers[a.active].insert_text(raw_text)
+    a.ensure_active_visible()
+}
+
+// ---------------------------------------------------------------------------
+// Key dispatch
+// ---------------------------------------------------------------------------
+
+pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs { std.sys.Fs } {
+    if kind == terminal.KEY_RELEASE { return false }
+    let alt = (mods & terminal.MOD_ALT) != 0
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    let shift = (mods & terminal.MOD_SHIFT) != 0
+    let extra = (mods & (terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META)) != 0
+
+    if a.cmd_open {
+        return handle_cmd_key(mut a, code, ctrl, alt, shift, extra)
+    }
+    if a.side_prompt_mode != 0 {
+        if !extra && (code == fkey(1) || (ctrl && shift && matches_letter(code, 'p')) || (alt && !ctrl && matches_letter(code, 'x'))) {
+            return false
+        }
+        return handle_side_prompt_key(mut a, code, ctrl, alt, shift, extra)
+    }
+    if !extra && (code == fkey(1) || (ctrl && shift && matches_letter(code, 'p')) || (alt && !ctrl && matches_letter(code, 'x'))) {
+        a.open_command_palette()
+        return false
+    }
+    if a.lens_open {
+        a.close_completion()
+        return handle_lens_key(mut a, code, ctrl, alt, shift, extra)
+    }
+
+    if ctrl && matches_letter(code, 'q') {
+        a.close_completion()
+        return a.request_quit()
+    }
+    if !extra && (code == fkey(6) || (ctrl && matches_letter(code, 'o')) || (alt && matches_letter(code, 'e') && !ctrl)) {
+        a.quit_armed = false
+        a.thumb_active = false
+        a.toggle_sidebar_focus()
+        return false
+    }
+    if !alt && !ctrl && !extra && code == fkey(2) {
+        a.quit_armed = false
+        a.toggle_sidebar_visible()
+        return false
+    }
+    if alt && !ctrl && code == terminal.KEY_LEFT {
+        a.focus_sidebar()
+        return false
+    }
+    if alt && !ctrl && code == terminal.KEY_RIGHT {
+        a.focus_editor()
+        return false
+    }
+    if ctrl && !alt && !extra && matches_letter(code, 'n') {
+        a.quit_armed = false
+        a.start_new_file_prompt()
+        return false
+    }
+    if !extra && ctrl && !shift && matches_letter(code, 'p') {
+        a.quit_armed = false
+        a.close_completion()
+        a.open_lens()
+        return false
+    }
+
+    a.quit_armed = false
+
+    if (alt || ctrl) && code == terminal.KEY_TAB {
+        a.switch_by(if shift { -1 } else { 1 })
+        return false
+    }
+    if ctrl && (code == terminal.KEY_PAGE_DOWN || code == terminal.KEY_PAGE_UP) {
+        a.switch_by(if code == terminal.KEY_PAGE_UP || shift { -1 } else { 1 })
+        return false
+    }
+    if alt && !ctrl && code == ']' { a.switch_by(1); return false }
+    if alt && !ctrl && code == '[' { a.switch_by(-1); return false }
+    if alt && !ctrl && code >= '1' && code <= '9' {
+        let idx = (code - '1').to_u64()
+        if idx < a.buffers.len() {
+            a.active = idx
+            a.sidebar_focus = false
+            a.ensure_active_visible()
+        }
+        return false
+    }
+
+    if a.sidebar_focus && a.sidebar.visible {
+        a.close_completion()
+        return handle_sidebar_key(mut a, code, ctrl, alt, shift, extra)
+    }
+
+    if ctrl && !alt && !extra && code == 32 {
+        a.trigger_completion(true)
+        return false
+    }
+
+    if a.find_open {
+        return handle_find_key(mut a, code, ctrl, shift, alt)
+    }
+    if a.rename_open {
+        return handle_rename_key(mut a, code, ctrl, alt, shift, extra)
+    }
+
+    if a.comp_open {
+        if handle_comp_key(mut a, code, ctrl, alt, shift, extra) {
+            a.ensure_active_visible()
+            return false
+        }
+    }
+
+    if !extra && code == fkey(12) {
+        a.request_definition()
+        return false
+    }
+    if ctrl && !alt && !extra && matches_letter(code, 'k') {
+        a.request_hover()
+        return false
+    }
+
+    if a.buffers.is_empty() { return false }
+    let i = a.active
+
+    if ctrl && matches_letter(code, 's') {
+        a.close_armed = false
+        a.save_active()
+        return false
+    }
+    if ctrl && matches_letter(code, 'w') {
+        a.close_active()
+        return false
+    }
+    a.close_armed = false
+
+    if alt && !ctrl {
+        if matches_letter(code, 'w') {
+            if shift {
+                let ok = a.buffers[i].shrink_selection()
+                a.status = if ok { "shrank target" } else { "target at smallest" }
+            } else {
+                let lbl = a.buffers[i].widen_selection()
+                a.status = "target: ${lbl} (Alt+W grow, Alt+S shrink)"
+            }
+            a.thumb_active = true
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 's') && !shift {
+            let ok = a.buffers[i].shrink_selection()
+            a.status = if ok { "shrank target" } else { "target at smallest" }
+            a.thumb_active = true
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 'y') && !shift {
+            let txt = a.buffers[i].clipboard_source().0
+            push_clipboard(mut a, txt)
+            a.thumb_active = false
+            a.status = "yanked — Alt+P / Ctrl+V pastes"
+            return false
+        }
+        if matches_letter(code, 'd') && !shift {
+            let txt = a.buffers[i].cut_clipboard()
+            push_clipboard(mut a, txt)
+            a.thumb_active = false
+            a.status = "cut ${txt.len()} bytes (Alt+P pastes)"
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 'c') && !shift {
+            if !a.buffers[i].has_selection() {
+                let btext = a.buffers[i].doc.to_str()
+                let cpos = a.buffers[i].caret
+                let (ws, we) = word_span_at(btext, cpos)
+                a.buffers[i].anchor = ws
+                a.buffers[i].caret = we
+            }
+            let txt = a.buffers[i].cut_clipboard()
+            push_clipboard(mut a, txt)
+            a.thumb_active = false
+            a.status = "type replacement now (Ctrl+V pastes old)"
+            return false
+        }
+        if matches_letter(code, 'p') && !shift {
+            if !a.clipboard.is_empty() {
+                let endp = a.buffers[i].sel_end()
+                a.buffers[i].set_caret(endp, false)
+                let clip = a.clipboard.clone()
+                a.buffers[i].insert_text(clip)
+                a.ensure_active_visible()
+            }
+            a.thumb_active = false
+            return false
+        }
+        if matches_letter(code, 'r') && !shift {
+            let btext = a.buffers[i].doc.to_str()
+            let cpos = if a.buffers[i].has_selection() { a.buffers[i].sel_start() } else { a.buffers[i].caret }
+            let (ws, we) = word_span_at(btext, cpos)
+            if we > ws {
+                let id = btext[ws..we].clone()
+                a.rename_open = true
+                a.rename_old = id.clone()
+                a.rename_buf = id
+                a.status = ""
+                a.thumb_active = false
+            } else {
+                a.status = "place caret on an identifier to rename"
+            }
+            return false
+        }
+        if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
+            let moved = a.buffers[i].move_lines_up_down(code == terminal.KEY_DOWN)
+            a.thumb_active = false
+            if moved { a.ensure_active_visible() }
+            return false
+        }
+    }
+    a.thumb_active = false
+
+    if code == terminal.KEY_ESCAPE {
+        if a.hover_open {
+            a.hover_open = false
+            return false
+        }
+        if a.buffers[i].has_selection() {
+            a.buffers[i].anchor = a.buffers[i].caret
+        }
+        a.highlight_matches = false
+        a.status = ""
+        return false
+    }
+
+    if ctrl && !alt {
+        if matches_letter(code, 'z') {
+            if shift { a.buffers[i].redo() } else { a.buffers[i].undo() }
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 'y') {
+            a.buffers[i].redo()
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 'a') {
+            a.buffers[i].select_all()
+            return false
+        }
+        if code == terminal.KEY_BACKSPACE || code == 8 {
+            a.buffers[i].delete_word_backward()
+            a.status = ""
+            a.ensure_active_visible()
+            return false
+        }
+        if code == terminal.KEY_DELETE {
+            a.buffers[i].delete_word_forward()
+            a.status = ""
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 'c') {
+            let txt = a.buffers[i].clipboard_source().0
+            push_clipboard(mut a, txt)
+            a.status = "copied ${txt.len()} bytes"
+            return false
+        }
+        if matches_letter(code, 'x') {
+            let txt = a.buffers[i].cut_clipboard()
+            push_clipboard(mut a, txt)
+            a.status = "cut ${txt.len()} bytes — Ctrl+V pastes"
+            a.ensure_active_visible()
+            return false
+        }
+        if matches_letter(code, 'v') {
+            if !a.clipboard.is_empty() {
+                let clip = a.clipboard.clone()
+                a.buffers[i].insert_text(clip)
+                a.ensure_active_visible()
+            } else {
+                a.status = "internal clipboard empty (Ctrl+Shift+V terminal paste works)"
+            }
+            return false
+        }
+        if matches_letter(code, 'f') {
+            a.open_find()
+            return false
+        }
+        if matches_letter(code, 'd') {
+            a.buffers[i].duplicate_selection_or_line()
+            a.ensure_active_visible()
+            return false
+        }
+        if code == '/' || code == '_' || code == 31u32 {
+            a.buffers[i].toggle_lang_comments()
+            a.ensure_active_visible()
+            return false
+        }
+    }
+
+    if code == fkey(3) {
+        a.find_step(!shift)
+        return false
+    }
+
+    let vh = std.num.max<u64>(1, code_view_h(a))
+    if code == terminal.KEY_LEFT {
+        if ctrl { a.buffers[i].move_word_left(shift) } else { a.buffers[i].move_left(shift) }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_RIGHT {
+        if ctrl { a.buffers[i].move_word_right(shift) } else { a.buffers[i].move_right(shift) }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_UP {
+        a.buffers[i].move_vertical(VertDir.Up, shift)
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_DOWN {
+        a.buffers[i].move_vertical(VertDir.Down, shift)
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_HOME {
+        if ctrl { a.buffers[i].set_caret(0, shift) } else { a.buffers[i].move_home(shift) }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_END {
+        if ctrl {
+            let len = a.buffers[i].doc.len()
+            a.buffers[i].set_caret(len, shift)
+        } else {
+            a.buffers[i].move_end(shift)
+        }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_PAGE_UP {
+        let steps = std.num.max<u64>(1, vh - 1)
+        for _s in 0..steps { a.buffers[i].move_vertical(VertDir.Up, shift) }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_PAGE_DOWN {
+        let steps = std.num.max<u64>(1, vh - 1)
+        for _s in 0..steps { a.buffers[i].move_vertical(VertDir.Down, shift) }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_BACKSPACE {
+        autoclose_backspace(mut a.buffers[i])
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_DELETE {
+        a.buffers[i].delete_forward()
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_TAB {
+        if shift {
+            a.buffers[i].indent_lines(true)
+        } else {
+            let li = a.buffers[i].line_of(a.buffers[i].sel_start())
+            let lj = a.buffers[i].line_of(a.buffers[i].sel_end())
+            if a.buffers[i].has_selection() && li != lj {
+                a.buffers[i].indent_lines(false)
+            } else {
+                let pad = spaces_str(a.buffers[i].indent)
+                a.buffers[i].insert_text(pad)
+            }
+        }
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        autoclose_newline(mut a.buffers[i])
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+
+    let ed_ts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
+    if ed_ts != 0 {
+        a.hover_open = false
+        insert_code_scalar(mut a.buffers[i], ed_ts)
+        if ed_ts < 128u32 {
+            let eb = ed_ts.to_u8()
+            let plen = current_word_prefix(a.buffers[i]).len()
+            if (is_ident_byte(eb) && plen >= 2u64) || eb == '.' {
+                a.comp_auto_now = true
+            } else {
+                a.comp_auto_now = false
+            }
+        }
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+    false
+}
+
+pub fn App.open_find(mut a: App) {
+    a.find_open = true
+    a.find_replace_mode = false
+    a.rename_open = false
+    a.find_caret_mem = a.buffers[a.active].caret
+    if a.buffers[a.active].has_selection() {
+        let s = a.buffers[a.active].sel_start()
+        let e = a.buffers[a.active].sel_end()
+        let t = a.buffers[a.active].doc.to_str()[s..e]
+        if !t.contains("\n") {
+            a.find_query = t.clone()
+            a.live_find()
+        }
+    }
+    a.status = ""
+}
+
+priv fn handle_find_key(mut a: App, code: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
+    if code == terminal.KEY_ESCAPE {
+        a.find_open = false
+        a.find_replace_mode = false
+        a.status = "find closed (F3 next match, type to replace selection)"
+        return false
+    }
+    if code == fkey(3) {
+        a.find_step(!shift)
+        return false
+    }
+    if code == terminal.KEY_TAB {
+        a.find_replace_mode = !a.find_replace_mode
+        return false
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        if ctrl || alt {
+            let n = a.find_replace_all()
+            a.find_open = false
+            a.find_replace_mode = false
+            a.highlight_matches = false
+            a.status = "replaced ${n} occurrence(s) — Ctrl+Z to undo"
+            return false
+        }
+        if a.find_replace_mode {
+            a.find_replace_current()
+        } else {
+            a.find_step(!shift)
+        }
+        return false
+    }
+    if code == terminal.KEY_BACKSPACE {
+        if a.find_replace_mode {
+            pop_char(mut a.find_replace)
+        } else {
+            pop_char(mut a.find_query)
+            a.live_find()
+        }
+        return false
+    }
+    if ctrl && (code == 'r' || code == 'R') {
+        let n = a.find_replace_all()
+        a.find_open = false
+        a.find_replace_mode = false
+        a.highlight_matches = false
+        a.status = "replaced ${n} occurrence(s) — Ctrl+Z to undo"
+        return false
+    }
+    let fts = event_text_scalar(code, ctrl, alt, shift, false, a.kitty_keys)
+    if fts != 0 {
+        if a.find_replace_mode {
+            a.find_replace.push(std.text.from_scalar(fts))
+        } else {
+            a.find_query.push(std.text.from_scalar(fts))
+            a.live_find()
+        }
+        return false
+    }
+    false
+}
+
+priv fn handle_rename_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool {
+    if code == terminal.KEY_ESCAPE {
+        a.rename_open = false
+        a.status = "rename cancelled"
+        return false
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        if a.buffers.is_empty() { a.rename_open = false; return false }
+        let old = a.rename_old.clone()
+        let newn = a.rename_buf.clone()
+        a.rename_open = false
+        let count = a.buffers[a.active].rename_identifier_in_file(old, newn)
+        if count > 0 {
+            a.status = "renamed ${count} occurrence(s) — Ctrl+Z to undo"
+        } else {
+            a.status = "rename unchanged or invalid identifier"
+        }
+        a.ensure_active_visible()
+        return false
+    }
+    if code == terminal.KEY_BACKSPACE {
+        pop_char(mut a.rename_buf)
+        return false
+    }
+    let rts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
+    if rts != 0 {
+        a.rename_buf.push(std.text.from_scalar(rts))
+        return false
+    }
+    false
+}
+
+priv fn handle_lens_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
+    let max_vis: u64 = 10
+    if code == terminal.KEY_ESCAPE {
+        a.lens_open = false
+        return false
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        a.lens_open_selected()
+        return false
+    }
+    if code == terminal.KEY_UP || (ctrl && matches_letter(code, 'p')) {
+        if a.lens_sel > 0 { a.lens_sel -= 1 } else if !a.lens_rows.is_empty() { a.lens_sel = a.lens_rows.len() - 1 }
+    } else if code == terminal.KEY_DOWN || (ctrl && matches_letter(code, 'n')) {
+        if a.lens_sel + 1 < a.lens_rows.len() { a.lens_sel += 1 } else { a.lens_sel = 0 }
+    } else if code == terminal.KEY_BACKSPACE {
+        pop_char(mut a.lens_query)
+        a.lens_refresh()
+        return false
+    } else if event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys) != 0 {
+        a.lens_query.push(std.text.from_scalar(event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)))
+        a.lens_refresh()
+        return false
+    } else {
+        return false
+    }
+    if a.lens_sel < a.lens_scroll { a.lens_scroll = a.lens_sel }
+    if a.lens_sel >= a.lens_scroll + max_vis { a.lens_scroll = a.lens_sel + 1 - max_vis }
+    false
+}
+
+priv fn handle_side_prompt_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        cancel_side_prompt(mut a)
+        return false
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        commit_side_prompt(mut a)
+        return false
+    }
+    if code == terminal.KEY_BACKSPACE {
+        pop_char(mut a.side_prompt)
+        return false
+    }
+    let spts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
+    if spts != 0 {
+        a.side_prompt.push(std.text.from_scalar(spts))
+    }
+    return false
+}
+
+priv fn handle_sidebar_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
+    let vh = std.num.max<u64>(1, code_view_h(a))
+    if a.side_prompt_mode != 0 {
+        return handle_side_prompt_key(mut a, code, ctrl, alt, shift, extra)
+    }
+
+    let bs_delete = code == terminal.KEY_BACKSPACE && a.sidebar.filter.is_empty() && !ctrl && !alt
+    if code != terminal.KEY_DELETE && !bs_delete {
+        a.side_delete_armed = false
+    }
+    if code == terminal.KEY_DELETE || bs_delete {
+        delete_selected_sidebar_file(mut a)
+        return false
+    }
+    if !ctrl && !alt && code == fkey(4) {
+        start_rename_file_prompt(mut a)
+        return false
+    }
+    if !ctrl && !alt && code == terminal.KEY_INSERT {
+        a.start_new_file_prompt()
+        return false
+    }
+    if !ctrl && !alt && code == fkey(5) {
+        a.sidebar.rebuild()
+        a.status = "refreshed files"
+        return false
+    }
+    if code == terminal.KEY_ESCAPE {
+        if a.sidebar.filter.len() > 0 {
+            a.sidebar.filter = ""
+            a.sidebar.rebuild()
+        } else {
+            a.focus_editor()
+        }
+        return false
+    }
+    if code == terminal.KEY_HOME {
+        a.sidebar.move_sel(-a.sidebar.sel.to_i64(), vh)
+        return false
+    }
+    if code == terminal.KEY_END {
+        let n = a.sidebar.rows.len()
+        if n > 0 { a.sidebar.move_sel((n - 1).to_i64() - a.sidebar.sel.to_i64(), vh) }
+        return false
+    }
+    if code == terminal.KEY_UP {
+        a.sidebar.move_sel(-1, vh)
+        return false
+    }
+    if code == terminal.KEY_DOWN {
+        a.sidebar.move_sel(1, vh)
+        return false
+    }
+    if code == terminal.KEY_PAGE_UP {
+        a.sidebar.move_sel(-vh.to_i64(), vh)
+        return false
+    }
+    if code == terminal.KEY_PAGE_DOWN {
+        a.sidebar.move_sel(vh.to_i64(), vh)
+        return false
+    }
+    if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
+        if a.sidebar.filter.len() == 0 && a.sidebar.sel < a.sidebar.rows.len() {
+            let is_dir = a.sidebar.rows[a.sidebar.sel].is_dir
+            if is_dir {
+                let p = a.sidebar.rows[a.sidebar.sel].path.clone()
+                if code == terminal.KEY_RIGHT { a.sidebar.expand_dir(p) } else { a.sidebar.collapse_or_parent() }
+            } else if code == terminal.KEY_LEFT {
+                a.sidebar.collapse_or_parent()
+            }
+            a.sidebar.scroll_into_view(vh)
+        }
+        return false
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        a.activate_sidebar_selection()
+        return false
+    }
+    if code == terminal.KEY_BACKSPACE {
+        filter_backspace(mut a)
+        return false
+    }
+    let sfts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
+    if sfts != 0 {
+        a.sidebar.filter.push(std.text.from_scalar(sfts))
+        a.sidebar.sel = 0
+        a.sidebar.rebuild()
+        a.sidebar.scroll_into_view(vh)
+        return false
+    }
+    false
+}
+
+pub fn App.activate_sidebar_selection(mut a: App) needs { std.sys.Fs } {
+    match a.sidebar.selected_path() {
+        .None => return,
+        .Some(path) => {
+            let is_dir = a.sidebar.sel < a.sidebar.rows.len() && a.sidebar.rows[a.sidebar.sel].is_dir
+            if is_dir {
+                a.sidebar.toggle_dir(path)
+                a.sidebar.scroll_into_view(code_view_h(a))
+            } else {
+                a.sidebar.filter = ""
+                let _ = a.open_path(path)
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mouse
+// ---------------------------------------------------------------------------
+
+pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mods: u8) needs { std.sys.Fs } {
+    let x = col.to_u64()
+    let y = row.to_u64()
+    let sw = effective_sidebar_w(a)
+    let ex = editor_origin_x(a)
+    let vh = std.num.max<u64>(1, code_view_h(a))
+
+    if kind == terminal.MOUSE_RELEASE {
+        a.mouse_dragging = false
+        return
+    }
+    if a.side_prompt_mode != 0 {
+        if kind == terminal.MOUSE_PRESS {
+            // Click inside the sidebar header keeps the prompt; click elsewhere cancels cleanly.
+            if !(sw > 0 && x < sw && y == 1) {
+                cancel_side_prompt(mut a)
+            }
+        }
+        return
+    }
+    if a.cmd_open {
+        let g = palette_box_geom(a.cols, a.rows)
+        let nvis = palette_visible_count(a, a.cols, a.rows)
+        if kind == terminal.MOUSE_SCROLL_UP {
+            if a.cmd_sel > 0 { a.cmd_sel -= 1 }
+            cmd_scroll_sel_pub(mut a)
+            return
+        }
+        if kind == terminal.MOUSE_SCROLL_DOWN {
+            if a.cmd_sel + 1 < a.cmd_items.len() { a.cmd_sel += 1 }
+            cmd_scroll_sel_pub(mut a)
+            return
+        }
+        if kind == terminal.MOUSE_PRESS && button == 0 {
+            if x >= g.0 && x < g.0 + g.2 && y >= g.1 + 3 && y < g.1 + 3 + nvis {
+                let idx = a.cmd_scroll + (y - (g.1 + 3))
+                if idx < a.cmd_items.len() {
+                    a.cmd_sel = idx
+                    let id = a.cmd_items[idx].id
+                    let _ = a.run_command(id)
+                    return
+                }
+            }
+            a.cmd_open = false
+            return
+        }
+        return
+    }
+    if a.comp_open && kind == terminal.MOUSE_PRESS && button == 0 {
+        let cg = comp_popup_geom(a)
+        let nvis = comp_visible_rows(cg.3)
+        if x >= cg.0 && x < cg.0 + cg.2 && y >= cg.1 + 1 && y < cg.1 + 1 + nvis {
+            let idx = a.comp_scroll + (y - (cg.1 + 1))
+            if idx < a.comp_items.len() {
+                a.comp_sel = idx
+                a.accept_completion()
+            }
+            return
+        }
+    }
+    if kind == terminal.MOUSE_DRAG {
+        if a.mouse_dragging && !a.buffers.is_empty() {
+            let i = a.active
+            let code_x = code_origin_x(a)
+            let max_li = a.buffers[i].line_count() - 1
+            let li = if y >= 2 { a.buffers[i].scroll_y + (y - 2) } else { 0 }
+            let clamped_li = if li > max_li { max_li } else { li }
+            let vx = (if x > code_x { x - code_x } else { 0 }) + a.buffers[i].scroll_x
+            let pos = a.buffers[i].byte_at_view_x(clamped_li, vx)
+            a.buffers[i].caret = pos
+            a.ensure_active_visible()
+        }
+        return
+    }
+
+    if y == 0 && x >= ex {
+        let px: u64 = ex + 8
+        let k: u64 = 0
+        while k < a.buffers.len() {
+            let b = a.buffers[k]
+            let w = std.text.str_width(b.display_name())
+            let pw = trail_pill_width(w, b.dirty_cache)
+            if x >= px && x < px + pw {
+                a.active = k
+                a.sidebar_focus = false
+                a.close_armed = false
+                a.status = ""
+                a.ensure_active_visible()
+                return
+            }
+            px += pw
+            k += 1
+        }
+        return
+    }
+
+    if sw > 0 && x < sw {
+        if kind == terminal.MOUSE_SCROLL_UP {
+            a.sidebar.scroll_by(-3)
+            return
+        }
+        if kind == terminal.MOUSE_SCROLL_DOWN {
+            a.sidebar.scroll_by(3)
+            return
+        }
+        if kind == terminal.MOUSE_PRESS && button == 0 {
+            if y < 2 {
+                a.sidebar_focus = true
+                return
+            }
+            if y >= a.rows - 1 { return }
+            let idx = a.sidebar.scroll + (y - 2)
+            if idx < a.sidebar.rows.len() {
+                a.sidebar.sel = idx
+                a.sidebar_focus = true
+                let r_path = a.sidebar.rows[idx].path.clone()
+                let r_is_dir = a.sidebar.rows[idx].is_dir
+                if r_is_dir {
+                    a.sidebar.toggle_dir(r_path)
+                    a.sidebar.scroll_into_view(vh)
+                } else {
+                    a.sidebar.filter = ""
+                    let _ = a.open_path(r_path)
+                }
+            }
+        }
+        return
+    }
+
+    if a.buffers.is_empty() { return }
+    let i = a.active
+    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+        let nlines = a.buffers[i].line_starts.len()
+        let max_sy = if nlines > vh { nlines - vh } else { 0 }
+        let delta: i64 = if kind == terminal.MOUSE_SCROLL_UP { -3 } else { 3 }
+        let ns = a.buffers[i].scroll_y.to_i64() + delta
+        a.buffers[i].scroll_y = if ns < 0 { 0 } else if ns > max_sy.to_i64() { max_sy } else { ns.to_u64() }
+        return
+    }
+    if kind == terminal.MOUSE_PRESS && button == 0 {
+        a.close_completion()
+        if x < code_origin_x(a) || y < 2 || y >= a.rows - 1 { return }
+        a.lens_open = false
+        a.find_open = false
+        a.rename_open = false
+        let li = a.buffers[i].scroll_y + (y - 2)
+        if li >= a.buffers[i].line_count() { return }
+        let vx = (x - code_origin_x(a)) + a.buffers[i].scroll_x
+        let pos = a.buffers[i].byte_at_view_x(li, vx)
+        a.buffers[i].set_caret(pos, (mods & terminal.MOD_SHIFT) != 0)
+        a.sidebar_focus = false
+        a.close_armed = false
+        a.status = ""
+        a.mouse_dragging = true
+        a.ensure_active_visible()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers & paste sanitizer/guard
+// ---------------------------------------------------------------------------
+
+pub fn matches_letter(code: u32, want: u32) -> bool {
+    if code >= 65u32 && code <= 90u32 { code + 32 == want } else { code == want }
+}
+
+priv fn is_printable_code(code: u32, ctrl: bool, alt: bool, extra: bool) -> bool {
+    code >= 32u32 && code != 127u32 && code <= 0x10FFFFu32
+        && !(code >= 0xE000u32 && code <= 0xF8FFu32)
+        && !(code >= 0x80u32 && code <= 0x9Fu32)
+        && !(code >= 0xFDD0u32 && code <= 0xFDEFu32)
+        && (code & 0xFFFFu32) != 0xFFFEu32 && (code & 0xFFFFu32) != 0xFFFFu32
+        && !terminal.is_term_hazard(code) && !ctrl && !alt && !extra
+}
+
+/// Resolves what character a key event should type, or 0 when it types nothing.
+/// Rejects Kitty private-use functional codes (so unmapped keys never insert Nerd Font glyphs),
+/// supplies US shifted symbols when a terminal omits associated text, maps Kitty keypad keys,
+/// and accepts AltGr (Ctrl+Alt) symbols on international layouts.
+priv fn event_text_scalar(code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool, kitty: bool) -> u32 {
+    if ctrl && alt && !extra {
+        if code >= 0xA0u32 && is_printable_code(code, false, false, false) { return code }
+        if code >= 33u32 && code <= 126u32 {
+            if (code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z') { return 0 }
+            return code
+        }
+        return 0
+    }
+    if ctrl || alt || extra { return 0 }
+
+    // Kitty keypad keys in the private-use block (when no associated text was reported).
+    if code >= 57399u32 && code <= 57408u32 { return code - 57399u32 + 48u32 }
+    if code == 57409 { return '.' }
+    if code == 57410 { return '/' }
+    if code == 57411 { return '*' }
+    if code == 57412 { return '-' }
+    if code == 57413 { return '+' }
+    if code == 57415 { return '=' }
+    if code == 57416 { return ',' }
+
+    // Kitty mode with associated/shifted text already delivers the typed character in `code`
+    // (e.g. Italian Shift+, types `;` with MOD_SHIFT). Re-applying US Shift here turns `;` into `:`.
+    // Only run the US Shift fallback for a-z letters or when unnegotiated CSI u left `code` unshifted.
+    if shift && !kitty {
+        if code >= 'a' && code <= 'z' { return code - 32 }
+        let sh: u32 = if code == '`' { '~' }
+            else if code == '1' { '!' } else if code == '2' { '@' } else if code == '3' { '#' }
+            else if code == '4' { '$' } else if code == '5' { '%' } else if code == '6' { '^' }
+            else if code == '7' { '&' } else if code == '8' { '*' } else if code == '9' { '(' }
+            else if code == '0' { ')' } else if code == '-' { '_' } else if code == '=' { '+' }
+            else if code == '[' { '{' } else if code == ']' { '}' } else if code == '\\' { '|' }
+            else if code == ';' { ':' } else if code == '\'' { '"' } else if code == ',' { '<' }
+            else if code == '.' { '>' } else if code == '/' { '?' } else { 0 }
+        if sh != 0 { return sh }
+    }
+    if is_printable_code(code, ctrl, alt, false) { return code }
+    0
+}
+
+priv fn spaces_str(n: u64) -> str {
+    let s = ""
+    let i: u64 = 0
+    while i < n {
+        s.push(" ")
+        i += 1
+    }
+    s
+}
+
+pub fn pop_char(mut s: str) {
+    if s.len() == 0 { return }
+    let prev = ui.doc.boundary(s, s.len() - 1, .Before)
+    let keep = s[0..prev].clone()
+    s = keep
+}
+
+priv fn filter_backspace(mut a: App) needs { std.sys.Fs } {
+    let f = a.sidebar.filter
+    let n = f.len()
+    if n == 0 { return }
+    let prev = ui.doc.boundary(f, n - 1, .Before)
+    a.sidebar.filter = f[0..prev].clone()
+    a.sidebar.sel = 0
+    a.sidebar.rebuild()
+    a.sidebar.scroll_into_view(code_view_h(a))
+}
+
+pub fn clean_paste_bytes(raw: [u8]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c == '\r' {
+            if i + 1 < raw.len() && raw[i + 1] == '\n' {
+                out.push("\n")
+                i += 2
+                continue
+            }
+            out.push("\n")
+            i += 1
+            continue
+        }
+        if c == '\n' || c == '\t' {
+            out.push(std.text.from_scalar(c.to_u32()))
+            i += 1
+            continue
+        }
+        if c < 32u8 || c == 127u8 {
+            i += 1
+            continue
+        }
+        let start = i
+        i += 1
+        while i < raw.len() && (raw[i] & 0xC0u8) == 0x80u8 { i += 1 }
+        out.push(std.text.from_utf8_lossy(raw[start..i]))
+    }
+    out
+}
+
+pub struct PasteGuard {
+    pub in_paste: bool = false
+    pub data: Vec<u8> = []
+}
+
+pub struct PasteOut {
+    pub normal: Vec<u8>
+    pub texts: Vec<str> = []
+}
+
+priv fn has_seq_at(input: [u8], idx: u64, is_end: bool) -> bool {
+    let marker: [u8; 6] = if is_end {
+        [27, 91, 50, 48, 49, 126]
+    } else {
+        [27, 91, 50, 48, 48, 126]
+    }
+    if idx + 6 > input.len() { return false }
+    let k: u64 = 0
+    while k < 6 {
+        if input[idx + k] != marker[k] { return false }
+        k += 1
+    }
+    true
+}
+
+pub fn feed_paste_guard(mut g: PasteGuard, input: [u8]) -> PasteOut {
+    let out = PasteOut { normal: Vec.new<u8>() }
+    let i: u64 = 0
+    while i < input.len() {
+        if !g.in_paste {
+            if has_seq_at(input, i, false) {
+                g.in_paste = true
+                i += 6
+            } else {
+                out.normal.push(input[i])
+                i += 1
+            }
+        } else {
+            if has_seq_at(input, i, true) {
+                g.in_paste = false
+                out.texts.push(clean_paste_bytes(g.data))
+                g.data.clear()
+                i += 6
+            } else {
+                g.data.push(input[i])
+                i += 1
+            }
+        }
+    }
+    out
+}

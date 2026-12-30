@@ -1,0 +1,47 @@
+namespace gruv
+
+test "buffer inserts, moves by grapheme, and undoes one group" {
+    let b = Buffer.new("notes.txt", "hello world\nsecond line\n")
+    assert b.line_count() == 3
+    assert !b.is_dirty()
+    b.caret = 5
+    b.anchor = 5
+    assert b.insert_text(" there")
+    assert b.doc.to_str() == "hello there world\nsecond line\n"
+    assert b.is_dirty()
+    assert b.undo()
+    assert b.doc.to_str() == "hello world\nsecond line\n"
+    assert !b.is_dirty()
+    assert b.redo()
+    assert b.doc.to_str() == "hello there world\nsecond line\n"
+}
+
+test "buffer handles utf8 boundaries and selection" {
+    let b = Buffer.new("u.blood", "aé🦀b")
+    b.set_caret(0, false)
+    b.move_right(false)
+    b.move_right(false)
+    b.move_right(false)
+    assert b.caret == 7
+    b.move_left(false)
+    b.move_left(false)
+    assert b.caret == 1
+    b.set_caret(1, false)
+    b.move_right(true)
+    b.move_right(true)
+    assert b.has_selection()
+    b.replace_selection("Z")
+    assert b.doc.to_str() == "aZb"
+}
+
+test "newline keeps indentation and widen checkpoints stay consistent" {
+    let src = "fn a() {\n    let x = 1\n}\n"
+    let b = Buffer.new("x.blood", src)
+    b.ensure_checkpoints(10)
+    assert b.checkpoints.len() == b.line_count()
+    b.set_caret(src.len(), false)
+    b.move_vertical(VertDir.Up, false)
+    b.move_vertical(VertDir.Up, false)
+    assert b.line_of(b.caret) == 1
+}
+

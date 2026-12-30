@@ -1,0 +1,705 @@
+namespace gruv
+
+/// One selectable editor theme: a named palette plus command-palette metadata.
+pub struct ThemeDef {
+    pub id: str
+    pub name: str
+    pub hint: str
+    pub custom: bool
+    pub palette: Palette
+}
+
+priv struct ThemeSpec {
+    id: str
+    name: str
+    hint: str
+    bg: u32
+    panel: u32
+    elevated: u32
+    line: u32
+    selection: u32
+    match_bg: u32
+    lens: u32
+    border: u32
+    border_bright: u32
+    fg: u32
+    fg_muted: u32
+    fg_dim: u32
+    accent: u32
+    accent_soft: u32
+    accent_fg: u32
+    warning: u32
+    danger: u32
+    keyword: u32
+    function: u32
+    ty: u32
+    string: u32
+    number: u32
+    prop: u32
+    comment: u32
+    op: u32
+    punct: u32
+}
+
+priv fn hexc(rgb: u32) -> terminal.Color {
+    terminal.hex_color(rgb)
+}
+
+priv fn spec_palette(s: ThemeSpec) -> Palette {
+    Palette {
+        bg: hexc(s.bg),
+        sidebar_bg: hexc(s.panel),
+        trail_bg: hexc(s.bg),
+        ribbon_bg: hexc(s.panel),
+        header_bg: hexc(s.elevated),
+        cursor_line_bg: hexc(s.line),
+        selection_bg: hexc(s.selection),
+        find_match_bg: hexc(s.match_bg),
+        lens_bg: hexc(s.lens),
+        hover_bg: hexc(s.elevated),
+        active_pill_bg: hexc(s.elevated),
+        sidebar_active_bg: hexc(s.elevated),
+        sidebar_sel_bg: hexc(s.selection),
+        border: hexc(s.border),
+        border_bright: hexc(s.border_bright),
+        scope_rail: hexc(s.border_bright),
+        scope_rail_hot: hexc(s.accent_soft),
+        fg: hexc(s.fg),
+        fg_muted: hexc(s.fg_muted),
+        fg_dim: hexc(s.fg_dim),
+        fg_faint: hexc(s.comment),
+        line_no: hexc(s.comment),
+        line_no_active: hexc(s.accent_soft),
+        accent: hexc(s.accent),
+        accent_soft: hexc(s.accent_soft),
+        accent_fg: hexc(s.accent_fg),
+        brass: hexc(s.function),
+        sage: hexc(s.string),
+        warning: hexc(s.warning),
+        danger: hexc(s.danger),
+        syn_keyword: hexc(s.keyword),
+        syn_control: hexc(s.accent),
+        syn_function: hexc(s.function),
+        syn_type: hexc(s.ty),
+        syn_string: hexc(s.string),
+        syn_number: hexc(s.number),
+        syn_const: hexc(s.number),
+        syn_prop: hexc(s.prop),
+        syn_comment: hexc(s.comment),
+        syn_op: hexc(s.op),
+        syn_punct: hexc(s.punct),
+        syn_plain: hexc(s.fg),
+    }
+}
+
+priv fn spec_theme(s: ThemeSpec) -> ThemeDef {
+    ThemeDef { id: s.id.clone(), name: s.name.clone(), hint: s.hint.clone(), custom: false, palette: spec_palette(s) }
+}
+
+/// Built-in themes. The first entry is the default Ember Darkroom palette.
+pub fn builtin_themes() -> Vec<ThemeDef> {
+    let out: Vec<ThemeDef> = []
+    out.push(ThemeDef { id: "ember-darkroom", name: "Ember Darkroom", hint: "dark", custom: false, palette: Palette {} })
+    out.push(spec_theme(ThemeSpec {
+        id: "tokyo-night", name: "Tokyo Night", hint: "dark",
+        bg: 0x1A1B26, panel: 0x16161E, elevated: 0x24283B, line: 0x1F2335, selection: 0x283457,
+        match_bg: 0x3D59A1, lens: 0x1E2030, border: 0x292E42, border_bright: 0x3B4261, fg: 0xC0CAF5,
+        fg_muted: 0x9AA5CE, fg_dim: 0x7A82A6, accent: 0x7AA2F7, accent_soft: 0x89B4FA, accent_fg: 0x16161E,
+        warning: 0xE0AF68, danger: 0xF7768E, keyword: 0xBB9AF7, function: 0x7AA2F7, ty: 0x2AC3DE,
+        string: 0x9ECE6A, number: 0xFF9E64, prop: 0x73DACA, comment: 0x565F89, op: 0x89DDFF,
+        punct: 0x9AA5CE,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "catppuccin-mocha", name: "Catppuccin Mocha", hint: "dark",
+        bg: 0x1E1E2E, panel: 0x181825, elevated: 0x313244, line: 0x24273A, selection: 0x45475A,
+        match_bg: 0x585B70, lens: 0x232634, border: 0x313244, border_bright: 0x585B70, fg: 0xCDD6F4,
+        fg_muted: 0xBAC2DE, fg_dim: 0xA6ADC8, accent: 0xCBA6F7, accent_soft: 0xF5C2E7, accent_fg: 0x1E1E2E,
+        warning: 0xF9E2AF, danger: 0xF38BA8, keyword: 0xCBA6F7, function: 0x89B4FA, ty: 0x89DCEB,
+        string: 0xA6E3A1, number: 0xFAB387, prop: 0xB4BEFE, comment: 0x6C7086, op: 0x89DCEB,
+        punct: 0x9399B2,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "catppuccin-latte", name: "Catppuccin Latte", hint: "light",
+        bg: 0xEFF1F5, panel: 0xE6E9EF, elevated: 0xCCD0DA, line: 0xE6E9EF, selection: 0xBCC0CC,
+        match_bg: 0xBDC0D6, lens: 0xDCE0E8, border: 0xBCC0CC, border_bright: 0x9CA0B0, fg: 0x4C4F69,
+        fg_muted: 0x6C6F85, fg_dim: 0x8C8FA1, accent: 0x8839EF, accent_soft: 0x7287FD, accent_fg: 0xEFF1F5,
+        warning: 0xDF8E1D, danger: 0xD20F39, keyword: 0x8839EF, function: 0x1E66F5, ty: 0x179299,
+        string: 0x40A02B, number: 0xFE640B, prop: 0x04A5E5, comment: 0x8C8FA1, op: 0x7287FD,
+        punct: 0x7C7F93,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "gruvbox-dark", name: "Gruvbox Dark", hint: "dark",
+        bg: 0x282828, panel: 0x1D2021, elevated: 0x3C3836, line: 0x32302F, selection: 0x504945,
+        match_bg: 0x665C54, lens: 0x32302F, border: 0x3C3836, border_bright: 0x665C54, fg: 0xEBDBB2,
+        fg_muted: 0xD5C4A1, fg_dim: 0xA89984, accent: 0xFE8019, accent_soft: 0xFABD2F, accent_fg: 0x282828,
+        warning: 0xFABD2F, danger: 0xFB4934, keyword: 0xFB4934, function: 0xB8BB26, ty: 0xFABD2F,
+        string: 0xB8BB26, number: 0xD3869B, prop: 0x83A598, comment: 0x928374, op: 0x83A598,
+        punct: 0xA89984,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "gruvbox-light", name: "Gruvbox Light", hint: "light",
+        bg: 0xFBF1C7, panel: 0xF2E5BC, elevated: 0xEBDBB2, line: 0xEBDBB2, selection: 0xD5C4A1,
+        match_bg: 0xD5C4A1, lens: 0xF2E5BC, border: 0xD5C4A1, border_bright: 0xB5A58C, fg: 0x3C3836,
+        fg_muted: 0x504945, fg_dim: 0x665C54, accent: 0xAF3A03, accent_soft: 0xD65D0E, accent_fg: 0xFBF1C7,
+        warning: 0xB57614, danger: 0x9D0006, keyword: 0x9D0006, function: 0x79740E, ty: 0xB57614,
+        string: 0x79740E, number: 0x8F3F71, prop: 0x076678, comment: 0x928374, op: 0x427B58,
+        punct: 0x665C54,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "nord", name: "Nord", hint: "dark",
+        bg: 0x2E3440, panel: 0x272C36, elevated: 0x3B4252, line: 0x343C4B, selection: 0x434C5E,
+        match_bg: 0x4C566A, lens: 0x313844, border: 0x3B4252, border_bright: 0x4C566A, fg: 0xECEFF4,
+        fg_muted: 0xD8DEE9, fg_dim: 0xA7B1C2, accent: 0x88C0D0, accent_soft: 0x8FBCBB, accent_fg: 0x2E3440,
+        warning: 0xEBCB8B, danger: 0xBF616A, keyword: 0x81A1C1, function: 0x88C0D0, ty: 0x8FBCBB,
+        string: 0xA3BE8C, number: 0xB48EAD, prop: 0xD8DEE9, comment: 0x616E88, op: 0x81A1C1,
+        punct: 0xB2BEDA,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "dracula", name: "Dracula", hint: "dark",
+        bg: 0x282A36, panel: 0x21222C, elevated: 0x44475A, line: 0x313342, selection: 0x44475A,
+        match_bg: 0x6272A4, lens: 0x232531, border: 0x44475A, border_bright: 0x6272A4, fg: 0xF8F8F2,
+        fg_muted: 0xC5C8D6, fg_dim: 0xA4A8B8, accent: 0xBD93F9, accent_soft: 0xFF79C6, accent_fg: 0x282A36,
+        warning: 0xF1FA8C, danger: 0xFF5555, keyword: 0xFF79C6, function: 0x50FA7B, ty: 0x8BE9FD,
+        string: 0xF1FA8C, number: 0xBD93F9, prop: 0x8BE9FD, comment: 0x6272A4, op: 0xFF79C6,
+        punct: 0xB8B9C8,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "one-dark", name: "One Dark", hint: "dark",
+        bg: 0x282C34, panel: 0x21252B, elevated: 0x353B45, line: 0x2C313C, selection: 0x3E4451,
+        match_bg: 0x4B5263, lens: 0x2C313A, border: 0x3E4451, border_bright: 0x5C6370, fg: 0xABB2BF,
+        fg_muted: 0x9DA5B4, fg_dim: 0x828997, accent: 0x61AFEF, accent_soft: 0x56B6C2, accent_fg: 0x282C34,
+        warning: 0xE5C07B, danger: 0xE06C75, keyword: 0xC678DD, function: 0x61AFEF, ty: 0xE5C07B,
+        string: 0x98C379, number: 0xD19A66, prop: 0x56B6C2, comment: 0x5C6370, op: 0x56B6C2,
+        punct: 0xABB2BF,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "one-light", name: "One Light", hint: "light",
+        bg: 0xFAFAFA, panel: 0xF0F0F0, elevated: 0xE5E5E6, line: 0xEAEAEB, selection: 0xD0D0D0,
+        match_bg: 0xFFD68A, lens: 0xF0F0F0, border: 0xDBDBDC, border_bright: 0xB4B4B5, fg: 0x383A42,
+        fg_muted: 0x4F525E, fg_dim: 0x696C77, accent: 0x4078F2, accent_soft: 0x0184BC, accent_fg: 0xFAFAFA,
+        warning: 0xC18401, danger: 0xE45649, keyword: 0xA626A4, function: 0x4078F2, ty: 0xC18401,
+        string: 0x50A14F, number: 0x986801, prop: 0x0184BC, comment: 0xA0A1A7, op: 0x0184BC,
+        punct: 0x696C77,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "solarized-dark", name: "Solarized Dark", hint: "dark",
+        bg: 0x002B36, panel: 0x073642, elevated: 0x0A4450, line: 0x073642, selection: 0x104B57,
+        match_bg: 0x14505C, lens: 0x073642, border: 0x0F4A56, border_bright: 0x586E75, fg: 0x93A1A1,
+        fg_muted: 0x839496, fg_dim: 0x657B83, accent: 0x268BD2, accent_soft: 0x2AA198, accent_fg: 0x002B36,
+        warning: 0xB58900, danger: 0xDC322F, keyword: 0x859900, function: 0x268BD2, ty: 0xB58900,
+        string: 0x2AA198, number: 0xD33682, prop: 0x268BD2, comment: 0x586E75, op: 0x839496,
+        punct: 0x839496,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "solarized-light", name: "Solarized Light", hint: "light",
+        bg: 0xFDF6E3, panel: 0xEEE8D5, elevated: 0xDDD6C1, line: 0xEEE8D5, selection: 0xD8D2C0,
+        match_bg: 0xE7DBB7, lens: 0xEEE8D5, border: 0xDDD6C1, border_bright: 0x93A1A1, fg: 0x586E75,
+        fg_muted: 0x657B83, fg_dim: 0x839496, accent: 0x268BD2, accent_soft: 0x2AA198, accent_fg: 0xFDF6E3,
+        warning: 0xB58900, danger: 0xDC322F, keyword: 0x859900, function: 0x268BD2, ty: 0xB58900,
+        string: 0x2AA198, number: 0xD33682, prop: 0x268BD2, comment: 0x93A1A1, op: 0x657B83,
+        punct: 0x839496,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "monokai-pro", name: "Monokai Pro", hint: "dark",
+        bg: 0x2D2A2E, panel: 0x221F22, elevated: 0x3A3439, line: 0x323034, selection: 0x423E44,
+        match_bg: 0x4B474E, lens: 0x323034, border: 0x423E44, border_bright: 0x6D676A, fg: 0xFCFCFA,
+        fg_muted: 0xD6D4D4, fg_dim: 0xA6A2A4, accent: 0xFFD866, accent_soft: 0xFC9867, accent_fg: 0x2D2A2E,
+        warning: 0xFFD866, danger: 0xFF6188, keyword: 0xFF6188, function: 0xA9DC76, ty: 0x78DCE8,
+        string: 0xFFD866, number: 0xAB9DF2, prop: 0xFC9867, comment: 0x727072, op: 0xFF6188,
+        punct: 0xA6A2A4,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "kanagawa", name: "Kanagawa", hint: "dark",
+        bg: 0x1F1F28, panel: 0x16161D, elevated: 0x2D2D39, line: 0x252535, selection: 0x363646,
+        match_bg: 0x4A4A5B, lens: 0x252535, border: 0x363646, border_bright: 0x54546D, fg: 0xDCD7BA,
+        fg_muted: 0xC8C093, fg_dim: 0x938AA9, accent: 0x7E9CD8, accent_soft: 0x957FB8, accent_fg: 0x1F1F28,
+        warning: 0xE6C384, danger: 0xE46876, keyword: 0x957FB8, function: 0x7E9CD8, ty: 0x7FB4CA,
+        string: 0x98BB6C, number: 0xD27E99, prop: 0x7AA89F, comment: 0x727169, op: 0x957FB8,
+        punct: 0xC8C093,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "everforest", name: "Everforest Dark", hint: "dark",
+        bg: 0x2D353B, panel: 0x232A2E, elevated: 0x3D484D, line: 0x343F44, selection: 0x475258,
+        match_bg: 0x536464, lens: 0x343F44, border: 0x475258, border_bright: 0x5C6A72, fg: 0xD3C6AA,
+        fg_muted: 0xC1B6A0, fg_dim: 0x9DA9A0, accent: 0xA7C080, accent_soft: 0xDBBC7F, accent_fg: 0x232A2E,
+        warning: 0xDBBC7F, danger: 0xE67E80, keyword: 0xE69875, function: 0xA7C080, ty: 0x83C092,
+        string: 0xA7C080, number: 0xD699B6, prop: 0x83C092, comment: 0x859289, op: 0xE69875,
+        punct: 0x9DA9A0,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "rose-pine", name: "Rosé Pine", hint: "dark",
+        bg: 0x191724, panel: 0x1F1D2E, elevated: 0x26233A, line: 0x211F30, selection: 0x403D52,
+        match_bg: 0x524F67, lens: 0x1F1D2E, border: 0x403D52, border_bright: 0x6E6A86, fg: 0xE0DEF4,
+        fg_muted: 0xC4C0DB, fg_dim: 0x908CAA, accent: 0xEBBCBA, accent_soft: 0xF6C177, accent_fg: 0x191724,
+        warning: 0xF6C177, danger: 0xEB6F92, keyword: 0xEBBCBA, function: 0x9CCFD8, ty: 0x31748F,
+        string: 0xF6C177, number: 0xC4A7E7, prop: 0x9CCFD8, comment: 0x6E6A86, op: 0x908CAA,
+        punct: 0xC4C0DB,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "rose-pine-dawn", name: "Rosé Pine Dawn", hint: "light",
+        bg: 0xFAF4ED, panel: 0xF2E9E1, elevated: 0xDFDAD9, line: 0xF0E7DE, selection: 0xDFDAD9,
+        match_bg: 0xCECACD, lens: 0xF2E9E1, border: 0xDFDAD9, border_bright: 0x9893A5, fg: 0x575279,
+        fg_muted: 0x6E6A86, fg_dim: 0x797593, accent: 0x907AA9, accent_soft: 0xB4637A, accent_fg: 0xFAF4ED,
+        warning: 0xEA9D34, danger: 0xB4637A, keyword: 0x907AA9, function: 0x56949F, ty: 0x286983,
+        string: 0xEA9D34, number: 0xD7827E, prop: 0x56949F, comment: 0x9893A5, op: 0x797593,
+        punct: 0x6E6A86,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "night-owl", name: "Night Owl", hint: "dark",
+        bg: 0x011627, panel: 0x01111D, elevated: 0x0B2942, line: 0x0D2538, selection: 0x1D3B53,
+        match_bg: 0x2C4C66, lens: 0x0A2237, border: 0x1D3B53, border_bright: 0x5F7E97, fg: 0xD6DEEB,
+        fg_muted: 0xA7B6C2, fg_dim: 0x7E97B8, accent: 0x82AAFF, accent_soft: 0x7FDBCA, accent_fg: 0x011627,
+        warning: 0xECC48D, danger: 0xEF5350, keyword: 0xC792EA, function: 0x82AAFF, ty: 0x7FDBCA,
+        string: 0xADDB67, number: 0xF78C6C, prop: 0x7FDBCA, comment: 0x637777, op: 0xC792EA,
+        punct: 0xA7B6C2,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "ayu-mirage", name: "Ayu Mirage", hint: "dark",
+        bg: 0x1F2430, panel: 0x1C212B, elevated: 0x2A303C, line: 0x232834, selection: 0x353D4D,
+        match_bg: 0x3D4757, lens: 0x252B38, border: 0x343B48, border_bright: 0x5C6773, fg: 0xCCCAC2,
+        fg_muted: 0xB8B7AD, fg_dim: 0x8A9199, accent: 0xFFCC66, accent_soft: 0x73D0FF, accent_fg: 0x1F2430,
+        warning: 0xFFCC66, danger: 0xF07178, keyword: 0xFFA759, function: 0xFFD580, ty: 0x73D0FF,
+        string: 0xBAE67E, number: 0xD4BFFF, prop: 0x73D0FF, comment: 0x5C6773, op: 0xF29E74,
+        punct: 0xA6A9B3,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "github-dark", name: "GitHub Dark", hint: "dark",
+        bg: 0x0D1117, panel: 0x010409, elevated: 0x161B22, line: 0x161B22, selection: 0x1F3A5F,
+        match_bg: 0x2D4A6B, lens: 0x161B22, border: 0x30363D, border_bright: 0x8B949E, fg: 0xC9D1D9,
+        fg_muted: 0xB1BAC4, fg_dim: 0x8B949E, accent: 0x58A6FF, accent_soft: 0x79C0FF, accent_fg: 0x0D1117,
+        warning: 0xD29922, danger: 0xF85149, keyword: 0xFF7B72, function: 0xD2A8FF, ty: 0x79C0FF,
+        string: 0xA5D6FF, number: 0x79C0FF, prop: 0x7EE787, comment: 0x8B949E, op: 0xFF7B72,
+        punct: 0xC9D1D9,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "github-light", name: "GitHub Light", hint: "light",
+        bg: 0xFFFFFF, panel: 0xF6F8FA, elevated: 0xEAEEF2, line: 0xF6F8FA, selection: 0xDDF4FF,
+        match_bg: 0xFFE59C, lens: 0xF6F8FA, border: 0xD0D7DE, border_bright: 0x8C959F, fg: 0x24292F,
+        fg_muted: 0x57606A, fg_dim: 0x6E7781, accent: 0x0969DA, accent_soft: 0x218BFF, accent_fg: 0xFFFFFF,
+        warning: 0x9A6700, danger: 0xCF222E, keyword: 0xCF222E, function: 0x8250DF, ty: 0x0550AE,
+        string: 0x0A3069, number: 0x0550AE, prop: 0x116329, comment: 0x6E7781, op: 0xCF222E,
+        punct: 0x57606A,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "material-ocean", name: "Material Ocean", hint: "dark",
+        bg: 0x0F111A, panel: 0x090B10, elevated: 0x1A1C25, line: 0x151721, selection: 0x26304A,
+        match_bg: 0x3A4666, lens: 0x141722, border: 0x262B3C, border_bright: 0x4A5578, fg: 0xA6ACCD,
+        fg_muted: 0x8F95B2, fg_dim: 0x6B7599, accent: 0x82AAFF, accent_soft: 0x89DDFF, accent_fg: 0x0F111A,
+        warning: 0xFFCB6B, danger: 0xF07178, keyword: 0xC792EA, function: 0x82AAFF, ty: 0xFFCB6B,
+        string: 0xC3E88D, number: 0xF78C6C, prop: 0x89DDFF, comment: 0x545A75, op: 0x89DDFF,
+        punct: 0xA6ACCD,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "synthwave-84", name: "Synthwave '84", hint: "dark",
+        bg: 0x262335, panel: 0x1A1826, elevated: 0x34294F, line: 0x2A223D, selection: 0x463465,
+        match_bg: 0x5B3F8C, lens: 0x2C2540, border: 0x463465, border_bright: 0x7B57A8, fg: 0xF4EEE4,
+        fg_muted: 0xD4C5E3, fg_dim: 0xA899C4, accent: 0xFF7EDB, accent_soft: 0x36F9F6, accent_fg: 0x262335,
+        warning: 0xFEDE5D, danger: 0xFE4450, keyword: 0xFF7EDB, function: 0x36F9F6, ty: 0xFEDE5D,
+        string: 0x72F1B8, number: 0xF97E72, prop: 0x36F9F6, comment: 0x848BBD, op: 0xFF8B39,
+        punct: 0xB6A6D9,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "vesper", name: "Vesper", hint: "dark",
+        bg: 0x101010, panel: 0x0B0B0B, elevated: 0x1C1C1C, line: 0x171717, selection: 0x2A2A2A,
+        match_bg: 0x343434, lens: 0x161616, border: 0x2A2A2A, border_bright: 0x505050, fg: 0xFFF1E0,
+        fg_muted: 0xD8C9B8, fg_dim: 0xA19A92, accent: 0xFFC799, accent_soft: 0xFFA066, accent_fg: 0x101010,
+        warning: 0xFFC799, danger: 0xFF8080, keyword: 0xFFC799, function: 0x99FFE4, ty: 0xFFC799,
+        string: 0x99FFE4, number: 0xFF8080, prop: 0xFFC799, comment: 0x6E6A68, op: 0xA19A92,
+        punct: 0xA19A92,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "zenburn", name: "Zenburn", hint: "dark",
+        bg: 0x3F3F3F, panel: 0x353535, elevated: 0x4F4F4F, line: 0x464646, selection: 0x5F5F5F,
+        match_bg: 0x666666, lens: 0x454545, border: 0x5F5F5F, border_bright: 0x7A7A7A, fg: 0xDCDCCC,
+        fg_muted: 0xC8C8B8, fg_dim: 0xA6A69A, accent: 0xF0DFAF, accent_soft: 0xDFAF8F, accent_fg: 0x3F3F3F,
+        warning: 0xF0DFAF, danger: 0xCC9393, keyword: 0xF0DFAF, function: 0xEFEF8F, ty: 0x8CD0D3,
+        string: 0xCC9393, number: 0xDCA3A3, prop: 0xDFAF8F, comment: 0x7F9F7F, op: 0xF0EFD0,
+        punct: 0xDCDCCC,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "cobalt2", name: "Cobalt2", hint: "dark",
+        bg: 0x122738, panel: 0x0E1F2D, elevated: 0x1D3F5C, line: 0x17334B, selection: 0x234B6B,
+        match_bg: 0x2E5C82, lens: 0x163249, border: 0x1D4A6B, border_bright: 0x3A6EA5, fg: 0xE8F0F7,
+        fg_muted: 0xC1D3E3, fg_dim: 0x8CA8C2, accent: 0xFFC600, accent_soft: 0xFF9D00, accent_fg: 0x122738,
+        warning: 0xFFC600, danger: 0xFF628C, keyword: 0xFF9D00, function: 0xFFC600, ty: 0x80FCFF,
+        string: 0x3AD900, number: 0xFF628C, prop: 0x9EFFFF, comment: 0x6C859C, op: 0xFF9D00,
+        punct: 0xB6CBE0,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "poimandres", name: "Poimandres", hint: "dark",
+        bg: 0x1B1E28, panel: 0x161922, elevated: 0x252B3B, line: 0x202431, selection: 0x303747,
+        match_bg: 0x3B4358, lens: 0x1F2430, border: 0x303747, border_bright: 0x506477, fg: 0xE4F0FB,
+        fg_muted: 0xC4D0DE, fg_dim: 0x94A3B8, accent: 0x89DDFF, accent_soft: 0x5DE4C7, accent_fg: 0x1B1E28,
+        warning: 0xFFFAC2, danger: 0xD0679D, keyword: 0x91B4D5, function: 0x5DE4C7, ty: 0x89DDFF,
+        string: 0x5DE4C7, number: 0xD0679D, prop: 0xADD7FF, comment: 0x506477, op: 0x91B4D5,
+        punct: 0xA6ACCD,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "flexoki-dark", name: "Flexoki Dark", hint: "dark",
+        bg: 0x100F0F, panel: 0x1C1B1A, elevated: 0x282726, line: 0x1C1B1A, selection: 0x343331,
+        match_bg: 0x403E3C, lens: 0x1C1B1A, border: 0x343331, border_bright: 0x575653, fg: 0xCECDC3,
+        fg_muted: 0xB7B5AC, fg_dim: 0x878580, accent: 0xDA702C, accent_soft: 0xE79D5B, accent_fg: 0x100F0F,
+        warning: 0xD0A215, danger: 0xD14D41, keyword: 0xD14D41, function: 0xDA702C, ty: 0x4385BE,
+        string: 0x879A39, number: 0x8B7EC8, prop: 0xD0A215, comment: 0x6F6E69, op: 0xB7B5AC,
+        punct: 0x878580,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "flexoki-light", name: "Flexoki Light", hint: "light",
+        bg: 0xFFFCF0, panel: 0xF2EEE4, elevated: 0xE6E2D7, line: 0xF2EEE4, selection: 0xDAD6CA,
+        match_bg: 0xCFC9BC, lens: 0xF2EEE4, border: 0xDAD6CA, border_bright: 0xB7B5AC, fg: 0x100F0F,
+        fg_muted: 0x403E3C, fg_dim: 0x6F6E69, accent: 0xBC5215, accent_soft: 0xD14D41, accent_fg: 0xFFFCF0,
+        warning: 0xAD8301, danger: 0xAF3029, keyword: 0xAF3029, function: 0xBC5215, ty: 0x205EA6,
+        string: 0x66800B, number: 0x5E409D, prop: 0xAD8301, comment: 0x878580, op: 0x403E3C,
+        punct: 0x6F6E69,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "modus-vivendi", name: "Modus Vivendi", hint: "dark",
+        bg: 0x000000, panel: 0x0D0D0D, elevated: 0x1E1E1E, line: 0x161616, selection: 0x2E2E2E,
+        match_bg: 0x4A4A4A, lens: 0x121212, border: 0x2E2E2E, border_bright: 0x6B6B6B, fg: 0xFFFFFF,
+        fg_muted: 0xE0E0E0, fg_dim: 0xA8A8A8, accent: 0x2FAFFF, accent_soft: 0x6FD7FF, accent_fg: 0x000000,
+        warning: 0xF2D42C, danger: 0xFF5F5F, keyword: 0xD0A8FF, function: 0x2FAFFF, ty: 0x00D3D3,
+        string: 0x7EDB7E, number: 0xF2D42C, prop: 0x2FAFFF, comment: 0x9E9E9E, op: 0xD0A8FF,
+        punct: 0xC0C0C0,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "modus-operandi", name: "Modus Operandi", hint: "light",
+        bg: 0xFFFFFF, panel: 0xF2F2F2, elevated: 0xE6E6E6, line: 0xF2F2F2, selection: 0xCDE2FF,
+        match_bg: 0xFFE066, lens: 0xF2F2F2, border: 0xC4C4C4, border_bright: 0x8A8A8A, fg: 0x000000,
+        fg_muted: 0x303030, fg_dim: 0x5A5A5A, accent: 0x0031A8, accent_soft: 0x0055CC, accent_fg: 0xFFFFFF,
+        warning: 0x8A6A00, danger: 0xA60000, keyword: 0x7A1FA2, function: 0x0031A8, ty: 0x005A80,
+        string: 0x006400, number: 0x8A5A00, prop: 0x0031A8, comment: 0x666666, op: 0x7A1FA2,
+        punct: 0x303030,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "cinder", name: "Cinder", hint: "dark",
+        bg: 0x171513, panel: 0x100E0C, elevated: 0x28231E, line: 0x1E1A17, selection: 0x3B3025,
+        match_bg: 0x55412A, lens: 0x1C1815, border: 0x332B24, border_bright: 0x594737, fg: 0xE8DDCC,
+        fg_muted: 0xB5A695, fg_dim: 0x857669, accent: 0xF2A65A, accent_soft: 0xFFC078, accent_fg: 0x171513,
+        warning: 0xE9B949, danger: 0xE5484D, keyword: 0xF2785C, function: 0xF2A65A, ty: 0x7CC4B8,
+        string: 0x9BCB88, number: 0xC99BE0, prop: 0xE5B88B, comment: 0x74675B, op: 0xB8AA9A,
+        punct: 0x948777,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "tidewater", name: "Tidewater", hint: "dark",
+        bg: 0x0B1A1E, panel: 0x071316, elevated: 0x143038, line: 0x0F242A, selection: 0x1B3D46,
+        match_bg: 0x25515D, lens: 0x0E2228, border: 0x1B3D46, border_bright: 0x33606C, fg: 0xD4E7E4,
+        fg_muted: 0xA2C2BE, fg_dim: 0x6F9695, accent: 0x4FD1C5, accent_soft: 0x7FE3D8, accent_fg: 0x0B1A1E,
+        warning: 0xE6C27A, danger: 0xF07178, keyword: 0x6FC3DF, function: 0x4FD1C5, ty: 0x8AD7C2,
+        string: 0xA8D98C, number: 0xD8A6E8, prop: 0x7CC4D9, comment: 0x557778, op: 0x8AC8C4,
+        punct: 0x7EA4A3,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "paper-lantern", name: "Paper Lantern", hint: "light",
+        bg: 0xFBF7EF, panel: 0xF2EBDD, elevated: 0xE7DDCB, line: 0xF1E8D9, selection: 0xDFD1B8,
+        match_bg: 0xF3D58A, lens: 0xF5EFE3, border: 0xD9CCB7, border_bright: 0xB5A58C, fg: 0x2E2A24,
+        fg_muted: 0x514A3F, fg_dim: 0x766C5E, accent: 0xC24A23, accent_soft: 0xD96A3F, accent_fg: 0xFBF7EF,
+        warning: 0xA96C00, danger: 0xB3261E, keyword: 0xB3361A, function: 0x8C5410, ty: 0x1B6C78,
+        string: 0x3F6B2F, number: 0x6E3A92, prop: 0x8C5410, comment: 0x918574, op: 0x6B5F50,
+        punct: 0x766C5E,
+    }))
+    out.push(spec_theme(ThemeSpec {
+        id: "orchid-haze", name: "Orchid Haze", hint: "dark",
+        bg: 0x1B1626, panel: 0x14101E, elevated: 0x2C2440, line: 0x221A30, selection: 0x3E3158,
+        match_bg: 0x544070, lens: 0x211A30, border: 0x392F50, border_bright: 0x604B88, fg: 0xEAE2F5,
+        fg_muted: 0xBFB2D9, fg_dim: 0x8E7FA8, accent: 0xD98CF5, accent_soft: 0xF0A6CA, accent_fg: 0x1B1626,
+        warning: 0xF2C46D, danger: 0xFF6B8B, keyword: 0xD98CF5, function: 0x9A8CFF, ty: 0x6ED6E8,
+        string: 0xA6D98C, number: 0xF2A66D, prop: 0xF0A6CA, comment: 0x6D6088, op: 0xC0A8E0,
+        punct: 0x9C8FB8,
+    }))
+    out
+}
+
+/// Finds a built-in palette by theme id or human-readable name (case-insensitive).
+pub fn builtin_palette_for(key: str) -> Option<Palette> {
+    let k = ascii_lower_copy(key.trim())
+    if k.is_empty() { return Option<Palette>.Some(Palette {}) }
+    for t in builtin_themes() {
+        if t.id == k || ascii_lower_copy(t.name) == k { return Option<Palette>.Some(t.palette.clone()) }
+    }
+    Option<Palette>.None
+}
+
+/// Parses `#rgb`, `#rrggbb`, or `#rrggbbaa` (alpha ignored) into a 24-bit RGB value.
+pub fn parse_hex_color(s: str) -> Option<u32> {
+    let t = s.trim()
+    if t.is_empty() { return Option<u32>.None }
+    let start: u64 = if t.byte(0) == '#' { 1 } else { 0 }
+    let n = t.len() - start
+    if n == 3 {
+        let r = hex_nibble(t.byte(start))
+        let g = hex_nibble(t.byte(start + 1))
+        let b = hex_nibble(t.byte(start + 2))
+        if r < 0 || g < 0 || b < 0 { return Option<u32>.None }
+        let rgb = (r * 17) * 65536 + (g * 17) * 256 + (b * 17)
+        return Option<u32>.Some(rgb.to_u32())
+    }
+    if n == 6 || n == 8 {
+        let r0 = hex_nibble(t.byte(start))
+        let r1 = hex_nibble(t.byte(start + 1))
+        let g0 = hex_nibble(t.byte(start + 2))
+        let g1 = hex_nibble(t.byte(start + 3))
+        let b0 = hex_nibble(t.byte(start + 4))
+        let b1 = hex_nibble(t.byte(start + 5))
+        if r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0 { return Option<u32>.None }
+        if n == 8 && (hex_nibble(t.byte(start + 6)) < 0 || hex_nibble(t.byte(start + 7)) < 0) {
+            return Option<u32>.None
+        }
+        let rgb = (r0 * 16 + r1) * 65536 + (g0 * 16 + g1) * 256 + (b0 * 16 + b1)
+        return Option<u32>.Some(rgb.to_u32())
+    }
+    Option<u32>.None
+}
+
+priv fn hex_nibble(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_i64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_i64() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_i64() + 10 }
+    -1
+}
+
+/// Applies one custom theme color override; unknown keys are ignored so full
+/// `design/palette.json`-style files (and extra metadata) load without edits.
+priv fn apply_palette_color(p: Palette, key: str, rgb: u32) -> Palette {
+    let c = terminal.hex_color(rgb)
+    if key == "bg" || key == "bg_base" { return Palette { bg: c, ..p } }
+    if key == "sidebar_bg" || key == "bg_canvas" { return Palette { sidebar_bg: c, ..p } }
+    if key == "trail_bg" { return Palette { trail_bg: c, ..p } }
+    if key == "ribbon_bg" || key == "bg_ribbon" { return Palette { ribbon_bg: c, ..p } }
+    if key == "header_bg" || key == "bg_elevated" { return Palette { header_bg: c, ..p } }
+    if key == "cursor_line_bg" || key == "bg_cursor_line" { return Palette { cursor_line_bg: c, ..p } }
+    if key == "selection_bg" || key == "bg_selection" { return Palette { selection_bg: c, ..p } }
+    if key == "find_match_bg" || key == "bg_match" { return Palette { find_match_bg: c, ..p } }
+    if key == "lens_bg" || key == "bg_lens" { return Palette { lens_bg: c, ..p } }
+    if key == "hover_bg" || key == "bg_hover" { return Palette { hover_bg: c, ..p } }
+    if key == "active_pill_bg" { return Palette { active_pill_bg: c, ..p } }
+    if key == "sidebar_active_bg" { return Palette { sidebar_active_bg: c, ..p } }
+    if key == "sidebar_sel_bg" { return Palette { sidebar_sel_bg: c, ..p } }
+    if key == "border" { return Palette { border: c, ..p } }
+    if key == "border_bright" { return Palette { border_bright: c, ..p } }
+    if key == "scope_rail" || key == "border_scope" { return Palette { scope_rail: c, ..p } }
+    if key == "scope_rail_hot" || key == "next_target_hint" { return Palette { scope_rail_hot: c, ..p } }
+    if key == "fg" { return Palette { fg: c, ..p } }
+    if key == "fg_muted" { return Palette { fg_muted: c, ..p } }
+    if key == "fg_dim" { return Palette { fg_dim: c, ..p } }
+    if key == "fg_faint" || key == "hint" { return Palette { fg_faint: c, ..p } }
+    if key == "line_no" || key == "ln" { return Palette { line_no: c, ..p } }
+    if key == "line_no_active" || key == "ln_active" { return Palette { line_no_active: c, ..p } }
+    if key == "accent" || key == "selection_edge" { return Palette { accent: c, syn_control: c, ..p } }
+    if key == "accent_soft" { return Palette { accent_soft: c, ..p } }
+    if key == "accent_fg" { return Palette { accent_fg: c, ..p } }
+    if key == "brass" { return Palette { brass: c, ..p } }
+    if key == "sage" { return Palette { sage: c, ..p } }
+    if key == "warning" { return Palette { warning: c, ..p } }
+    if key == "danger" || key == "error" { return Palette { danger: c, ..p } }
+    if key == "syn_keyword" || key == "keyword" { return Palette { syn_keyword: c, ..p } }
+    if key == "syn_control" || key == "control" { return Palette { syn_control: c, ..p } }
+    if key == "syn_function" || key == "function" { return Palette { syn_function: c, ..p } }
+    if key == "syn_type" || key == "type" || key == "info" { return Palette { syn_type: c, ..p } }
+    if key == "syn_string" || key == "string" { return Palette { syn_string: c, ..p } }
+    if key == "syn_number" || key == "number" { return Palette { syn_number: c, ..p } }
+    if key == "syn_const" || key == "constant" { return Palette { syn_const: c, ..p } }
+    if key == "syn_prop" || key == "field" || key == "property" { return Palette { syn_prop: c, ..p } }
+    if key == "syn_comment" || key == "comment" { return Palette { syn_comment: c, ..p } }
+    if key == "syn_op" || key == "operator" { return Palette { syn_op: c, ..p } }
+    if key == "syn_punct" || key == "punctuation" { return Palette { syn_punct: c, ..p } }
+    if key == "syn_plain" || key == "plain" || key == "variable" { return Palette { syn_plain: c, ..p } }
+    p
+}
+
+priv fn parse_custom_theme(text: str, id: str, fallback_name: str) -> ThemeDef fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let name = c.str_or("name", fallback_name)?
+    let base_key = c.str_or("base", "")?
+    let kind = c.str_or("type", "")?
+    let palette = builtin_palette_for(base_key) ?? Palette {}
+    let it = c
+    loop {
+        let .Some(f) = it.next_field()? else { break }
+        let key = std.text.from_utf8_slice(f.key_raw) ?? ""
+        if key == "colors" || key == "ui" || key == "syntax" || key == "diagnostic" {
+            if f.value.kind()? == std.json.Kind.Object {
+                let sub = f.value
+                loop {
+                    let .Some(sf) = sub.next_field()? else { break }
+                    if sf.value.kind()? == std.json.Kind.Str {
+                        let sk = std.text.from_utf8_slice(sf.key_raw) ?? ""
+                        let sv = sf.value.as_str()?
+                        if parse_hex_color(sv) is .Some(rgb) {
+                            palette = apply_palette_color(palette, sk, rgb)
+                        }
+                    }
+                }
+            }
+        } else if key != "name" && key != "base" && key != "type" && key != "author" {
+            if f.value.kind()? == std.json.Kind.Str {
+                let sv = f.value.as_str()?
+                if parse_hex_color(sv) is .Some(rgb) {
+                    palette = apply_palette_color(palette, key, rgb)
+                }
+            }
+        }
+    }
+    let lower_kind = ascii_lower_copy(kind)
+    let hint = if lower_kind == "light" { "custom light" } else { "custom" }
+    ThemeDef { id: id.clone(), name: name, hint: hint, custom: true, palette: palette }
+}
+
+/// Parses one custom theme JSON object; malformed JSON yields Option.None.
+pub fn custom_theme_from_json(text: str, id: str, fallback_name: str) -> Option<ThemeDef> {
+    match (try parse_custom_theme(text, id, fallback_name)) {
+        .Ok(t) => Option<ThemeDef>.Some(t),
+        .Err(_) => Option<ThemeDef>.None,
+    }
+}
+
+/// Theme search directories, in priority order. GRUV_THEMES_DIR replaces the defaults.
+pub fn custom_theme_dirs(root: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.sys.Env.var("GRUV_THEMES_DIR") is .Some(d) {
+        if !d.is_empty() {
+            out.push(d)
+            return out
+        }
+    }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) {
+        if !x.is_empty() {
+            out.push(std.path.join(std.path.join(x, "gruv"), "themes"))
+        }
+    } else if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            out.push(std.path.join(std.path.join(std.path.join(home, ".config"), "gruv"), "themes"))
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            out.push(std.path.join(std.path.join(std.path.join(std.path.join(home, "Library"), "Application Support"), "gruv"), "themes"))
+        }
+    }
+    if std.sys.Env.var("APPDATA") is .Some(appdata) {
+        if !appdata.is_empty() {
+            out.push(std.path.join(std.path.join(appdata, "gruv"), "themes"))
+        }
+    }
+    if !root.is_empty() {
+        out.push(std.path.join(std.path.join(root, ".gruv"), "themes"))
+    }
+    out
+}
+
+priv fn custom_theme_id(stem: str) -> str {
+    let low = ascii_lower_copy(stem)
+    let out = "custom-"
+    let last_dash = false
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+        if ok {
+            out.push(std.text.from_scalar(c.to_u32()))
+            last_dash = false
+        } else if !last_dash {
+            out.push("-")
+            last_dash = true
+        }
+    }
+    if out.ends_with("-") { return out[0..out.len() - 1].clone() }
+    out
+}
+
+/// Applies a palette by theme id without touching status text.
+pub fn App.apply_theme_by_id(mut a: App, id: str) -> bool {
+    let found: i64 = -1
+    let i: u64 = 0
+    while i < a.themes.len() {
+        if a.themes[i].id == id {
+            found = i.to_i64()
+            break
+        }
+        i += 1
+    }
+    if found < 0 { return false }
+    let ti = found.to_u64()
+    a.palette = a.themes[ti].palette.clone()
+    a.theme_id = a.themes[ti].id.clone()
+    a.theme_name = a.themes[ti].name.clone()
+    true
+}
+
+/// Cycles to the next theme in registry order (including loaded custom themes).
+pub fn App.next_theme(mut a: App) {
+    if a.themes.is_empty() { return }
+    let found: i64 = -1
+    let i: u64 = 0
+    while i < a.themes.len() {
+        if a.themes[i].id == a.theme_id {
+            found = i.to_i64()
+            break
+        }
+        i += 1
+    }
+    let next = if found < 0 { 0 } else { (found.to_u64() + 1) % a.themes.len() }
+    let id = a.themes[next].id.clone()
+    if a.apply_theme_by_id(id) {
+        let nm = a.theme_name.clone()
+        a.status = "theme: ${nm}"
+    }
+}
+
+/// Loads every `.json` theme file in one directory into the app's theme registry.
+pub fn App.load_custom_themes_from(mut a: App, dir: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.kind == std.sys.FileKind.Dir { continue }
+        let lower = ascii_lower_copy(e.name)
+        if !lower.ends_with(".json") { continue }
+        let full = std.path.join(dir, e.name)
+        let opt_text: Option<str> = try std.sys.Fs.read_text(full)
+        let text = match opt_text {
+            .Some(t) => t,
+            .None => continue,
+        }
+        let stem = e.name[0..e.name.len() - 5].clone()
+        let id = custom_theme_id(stem)
+        let theme = match custom_theme_from_json(text, id, stem) {
+            .Some(t) => t,
+            .None => continue,
+        }
+        let exists = for ex in a.themes {
+            if ex.id == theme.id { break true }
+        } else { false }
+        if !exists { a.themes.push(theme) }
+    }
+}
+
+/// Rescans all configured custom-theme directories and returns the custom theme count.
+pub fn App.reload_custom_themes(mut a: App) -> u64 needs { std.sys.Fs } {
+    let kept: Vec<ThemeDef> = []
+    for t in a.themes {
+        if !t.custom { kept.push(t.clone()) }
+    }
+    a.themes = move kept
+    let i: u64 = 0
+    while i < a.custom_theme_dirs.len() {
+        let d = a.custom_theme_dirs[i].clone()
+        a.load_custom_themes_from(d)
+        i += 1
+    }
+    let count: u64 = 0
+    let current_exists = false
+    for t in a.themes {
+        if t.custom { count += 1 }
+        if t.id == a.theme_id { current_exists = true }
+    }
+    if current_exists {
+        let id = a.theme_id.clone()
+        let _ = a.apply_theme_by_id(id)
+    } else {
+        let _ = a.apply_theme_by_id("ember-darkroom")
+    }
+    count
+}
+
+/// Discovers custom-theme directories from the environment and loads them.
+pub fn App.load_custom_themes_at_start(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    a.custom_theme_dirs = custom_theme_dirs(a.sidebar.root)
+    let _ = a.reload_custom_themes()
+}

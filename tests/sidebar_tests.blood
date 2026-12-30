@@ -1,0 +1,42 @@
+namespace gruv
+
+test "sidebar lists directories first, expands, and filters by path" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gruv-sb")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let sub = tmp.join("src")?
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.write(tmp.join("zeta.blood")?, std.bytes.of_str("fn z() {}\n"))?
+        std.sys.Fs.write(std.path.join(sub, "alpha.blood"), std.bytes.of_str("fn a() {}\n"))?
+        std.sys.Fs.write(std.path.join(sub, "deep_picker.blood"), std.bytes.of_str("fn p() {}\n"))?
+
+        let s = Sidebar.new(tmp.path())
+        s.rebuild()
+        assert s.rows.len() == 2
+        assert s.rows[0].is_dir
+        assert s.rows[0].name == "src"
+        assert s.rows[1].name == "zeta.blood"
+
+        s.toggle_dir(sub)
+        assert s.rows.len() == 4
+        assert s.rows[1].name == "alpha.blood"
+
+        s.filter = "dpb"
+        s.rebuild()
+        assert s.rows.len() == 1
+        assert s.rows[0].name.contains("deep_picker.blood")
+
+        s.filter = ""
+        s.rebuild()
+        s.move_sel(500, 10)
+        assert s.sel < s.rows.len()
+        s.move_sel(-500, 10)
+        assert s.sel == 0
+    }
+}
+
+test "subsequence scoring ranks prefix and adjacency higher" {
+    assert subseq_score("sel", "selection.blood") > subseq_score("sel", "source_file_editor.blood")
+    assert subseq_score("xyz", "selection.blood") == -1
+    assert subseq_score("", "anything") == 0
+}

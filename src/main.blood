@@ -1,0 +1,144 @@
+namespace gruv
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.sys.SystemEnv, terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        run_gruv()
+    }
+}
+
+priv fn flush_system_clipboard(mut host: terminal.Host, app: App) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if app.osc52_clipboard.is_empty() { return }
+    let seq = "\x1b]52;c;${app.osc52_clipboard}\x07"
+    let frame: [u8] = seq
+    let _ = host.write(frame)
+}
+
+pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+    let app = App.new(root)
+    app.sidebar.rebuild()
+    app.load_custom_themes_at_start()
+
+    let args: Vec<str> = std.os.args()
+    if args.len() > 0 {
+        let ok = app.open_path(args[0])
+        if !ok && app.buffers.is_empty() { app.new_untitled() }
+    } else if std.sys.Fs.exists("DESIGN.md") catch { std.sys.IoError { .. } => false } {
+        let _ = app.open_path("DESIGN.md")
+    } else if std.sys.Fs.exists("docs/DESIGN.md") catch { std.sys.IoError { .. } => false } {
+        let _ = app.open_path("docs/DESIGN.md")
+    } else if std.sys.Fs.exists("README.md") catch { std.sys.IoError { .. } => false } {
+        let _ = app.open_path("README.md")
+    }
+    if app.buffers.is_empty() { app.new_untitled() }
+
+    let cfg = tui.RunConfig { title: "gruv", mouse: true, alt_screen: true, kitty: true, probes: true }
+    let host: terminal.Host = tui.open_host(cfg)
+    if !host.is_tty() {
+        let _ = terminal.Host.close(move host)
+        std.sys.Stdio.eprintln("gruv: interactive editor requires a terminal (tty)")
+        return 2
+    }
+    let ws: terminal.Winsize = host.size()
+    let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), cfg)
+    rt.note_host_size(ws)
+    rt.set_cursor_shape(terminal.CursorShape.Bar)
+    app.resize(rt.cols.to_u64(), rt.rows.to_u64())
+    let lsp = LspClient.new()
+
+    let buf: [u8; 4096] = [0u8; 4096]
+    let events: Vec<terminal.Event> = Vec.new<terminal.Event>()
+    let pg = PasteGuard {}
+    let dirty = true
+    let done = false
+
+    loop {
+        if !host.is_tty() || done { break }
+        if rt.modes.want != 0u8 {
+            if !host.apply(mut rt.modes) { break }
+        }
+        if dirty {
+            let gcols = std.num.max<u64>(1, rt.cols.to_u64())
+            let grows = std.num.max<u64>(1, rt.rows.to_u64())
+            app.resize(gcols, grows)
+            app.prepare_frame()
+            let _ = rt.render_with_canvas(host.now(), |mut v| {
+                v.col(.fill()) { v =>
+                    v.canvas("gruv")
+                }
+            }, |_: tui.engine.Decl, _: tui.engine.Laid, mut g: terminal.Grid| -> () {
+                paint(mut g, app)
+            })
+            if !rt.flush(mut host) { break }
+            flush_system_clipboard(mut host, app)
+            app.osc52_clipboard = ""
+            dirty = false
+        }
+
+        let kd0: u64 = rt.keys.deadline
+        let now_ns = host.now()
+        let poll_ms: u64 = if lsp.metas.len() > 0 || app.comp_explicit_now || app.comp_auto_now { 25000000u64 } else { 60000000u64 }
+        let pdl = now_ns + poll_ms
+        let kd: u64 = if kd0 == 0 || pdl < kd0 { pdl } else { kd0 }
+        host.sync_input_deadline(kd)
+        let got: i64 = host.read(kd, mut buf)
+        if got < 0 { break }
+        let now = host.now()
+        if got > 0 {
+            let slice: [u8] = buf[0..got.to_u64()]
+            if host.last_read_was_report() {
+                if step_raw(mut app, mut rt, slice, true, now, mut events) { done = true }
+            } else {
+                let pout = feed_paste_guard(mut pg, slice)
+                for k in 0..pout.texts.len() {
+                    let txt = pout.texts[k]
+                    app.handle_paste_text(txt)
+                    dirty = true
+                }
+                if pout.normal.len() > 0 {
+                    if step_raw(mut app, mut rt, pout.normal, false, now, mut events) { done = true }
+                }
+            }
+            dirty = true
+        }
+        if got == 0 && kd0 != 0 {
+            let now0 = host.now()
+            let empty: [u8] = []
+            if step_raw(mut app, mut rt, empty, false, now0, mut events) { done = true }
+            dirty = true
+        }
+        let lsp_dirty = lsp.tick(mut app)
+        if lsp_dirty { dirty = true }
+        if rt.is_dirty() { dirty = true }
+    }
+    lsp.shutdown()
+    terminal.Host.close(move host).to_u8()
+}
+
+priv fn step_raw(mut app: App, mut rt: tui.Runtime<u8>, bytes: [u8], is_report: bool, now: u64, mut events: Vec<terminal.Event>) -> bool needs { std.sys.Fs } {
+    events.clear()
+    rt.step_host_bytes(bytes, is_report, now, mut events)
+    let quit = false
+    for i in 0..events.len() {
+        let ev = events[i]
+        let _ = rt.route_event(ev)
+        if ev is terminal.Event.Resize { .. } {
+            app.resize(rt.cols.to_u64(), rt.rows.to_u64())
+        }
+        match ev {
+            terminal.Event.Key { code, mods, kind } => {
+                app.kitty_keys = rt.keys.cursor.form.kitty_active
+                if app.handle_key(code, mods, kind) { quit = true }
+            },
+            terminal.Event.Mouse { kind, button, col, row, mods } => {
+                app.handle_mouse(kind, button, col, row, mods)
+            },
+            _ => (),
+        }
+    }
+    quit
+}

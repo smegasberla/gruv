@@ -1,0 +1,329 @@
+namespace gruv
+
+test "command palette opens via F1 Ctrl+Shift+P Alt+X filters and runs commands" {
+    provide { std.sys.SystemFs } {
+        let app = App.new("/tmp")
+        app.new_untitled()
+
+        let _ = app.handle_key(fkey(1), 0, terminal.KEY_PRESS)
+        assert app.cmd_open
+        assert app.cmd_items.len() >= 20
+
+        for s in "close tag".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.cmd_items.len() > 0
+        assert app.cmd_items[0].id == 18
+
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open
+
+        let _ = app.handle_key('p', terminal.MOD_CTRL | terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.cmd_open
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        let _ = app.handle_key('x', terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert app.cmd_open
+
+        let b = Buffer.new("/tmp/cmd_demo.html", "<div class=\"x\">")
+        b.set_caret(b.doc.len(), false)
+        app.buffers = [b]
+        app.active = 0
+        let _ = app.handle_key('p', terminal.MOD_CTRL | terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.cmd_open
+        for s in "close tag".chars() { let _ = app.handle_key(s, 0, terminal.KEY_PRESS) }
+        assert app.cmd_items[0].id == 18
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open
+        assert app.buffers[0].doc.to_str() == "<div class=\"x\"></div>"
+    }
+}
+
+test "command palette mouse click executes scrolled row and outside click closes" {
+    provide { std.sys.SystemFs } {
+        let app = App.new("/tmp")
+        app.cols = 120
+        app.rows = 36
+        app.new_untitled()
+        app.open_command_palette()
+        let g = palette_box_geom(app.cols, app.rows)
+        let found_idx: i64 = -1
+        let k: u64 = 0
+        while k < app.cmd_items.len() {
+            if app.cmd_items[k].id == 4 { found_idx = k.to_i64(); break }
+            k += 1
+        }
+        assert found_idx >= 0
+        app.cmd_sel = found_idx.to_u64()
+        cmd_scroll_sel_pub(mut app)
+        let row_in_list = app.cmd_sel - app.cmd_scroll
+        let r = g.1 + 3 + row_in_list
+        let _ = app.handle_mouse(terminal.MOUSE_PRESS, 0, (g.0 + 6).to_u32(), r.to_u32(), 0)
+        assert !app.cmd_open
+        assert app.side_prompt_mode == 1
+        assert app.buffers.len() == 1
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert app.side_prompt_mode == 0
+
+        app.open_command_palette()
+        let _ = app.handle_mouse(terminal.MOUSE_PRESS, 0, 1u32, 25u32, 0)
+        assert !app.cmd_open
+    }
+}
+
+test "lsp spec mapping covers languages and uri/position helpers roundtrip" {
+    assert lsp_spec_for_path("a.blood").program == "blood"
+    assert lsp_spec_for_path("x.py").program == "pyright-langserver"
+    assert lsp_spec_for_path("x.rs").program == "rust-analyzer"
+    assert lsp_spec_for_path("x.c").program == "clangd"
+    assert lsp_spec_for_path("x.html").program == "vscode-html-language-server"
+    assert lsp_spec_for_path("x.css").program == "vscode-css-language-server"
+    assert lsp_spec_for_path("x.json").program == "vscode-json-language-server"
+    assert lsp_spec_for_path("x.ts").program == "typescript-language-server"
+    assert lsp_spec_for_path("x.js").language_id == "javascript"
+    assert lsp_spec_for_path("x.md").program == "vscode-markdown-language-server"
+    assert lsp_spec_for_path("x.unknownext").program == ""
+
+    let p = "/tmp/folder with space/hello.py"
+    let u = uri_for_path(p)
+    assert u.starts_with("file:///")
+    assert path_from_uri(u) == p
+    assert json_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+
+    let t = "a€b\nc🙂d\n"
+    let off = t.find("d") ?? 0
+    let (ln, ch) = offset_to_lsp_pos(t, off)
+    assert ln == 1
+    assert lsp_pos_to_offset(t, ln, ch) == off
+}
+
+test "local IntelliSense completion works for every language and accepts with Enter" {
+    provide { std.sys.SystemFs } {
+        let app = App.new("/tmp")
+        app.cols = 120
+        app.rows = 40
+        let b2 = Buffer.new("/tmp/test.toml", "server_name = \"localhost\"\nsrv")
+        b2.set_caret(b2.doc.len(), false)
+        app.buffers = [b2]
+        app.active = 0
+        app.show_local_completions(true)
+        assert app.comp_open
+
+        let g = terminal.new_grid(120, 40)
+        paint(mut g, app)
+        let any_paint = false
+        for y in 2..20 {
+            for x in 30..90 {
+                if terminal.cell_text(g, x, y) == "s" { any_paint = true }
+            }
+        }
+        assert any_paint
+
+        app.comp_prefix = "server"
+        app.filter_completions()
+        let target_i = 0
+        let ti: u64 = 0
+        while ti < app.comp_items.len() {
+            if app.comp_items[ti].label == "server_name" { target_i = ti; break }
+            ti += 1
+        }
+        app.comp_sel = target_i
+        assert app.comp_open
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.comp_open
+        assert app.buffers[0].doc.to_str().ends_with("server_name")
+    }
+}
+
+fn spin_ns(dur_ns: u64) {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < dur_ns { }
+}
+
+test "real clangd LSP handshake didOpen diagnostics completion and hover" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if find_lsp_binary("clangd").is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("gruv-clangd")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let root = tmp.path()
+        let src = "int add_value(int x) { return x + 41; }\n\nint main(void) {\n    int result = add_value(1);\n    return missing_symbol_zzz + resu;\n}\n"
+        let cpath = std.path.join(root, "main.c")
+        std.sys.Fs.write(cpath, std.bytes.of_str(src))?
+
+        let app = App.new(root)
+        assert app.open_path(cpath)
+        app.cols = 140
+        app.rows = 40
+        let lsp = LspClient.new()
+
+        let t0 = std.perf.now_ns()
+        while std.perf.now_ns() - t0 < 8000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.lsp_status.contains("ready") {
+                if app.diagnostics.get_view(cpath) is .Some(dl) {
+                    if dl.len() > 0 { break }
+                }
+            }
+        }
+        assert app.lsp_status.contains("ready")
+        let has_diag = false
+        if app.diagnostics.get_view(cpath) is .Some(dl) {
+            has_diag = dl.len() > 0
+        }
+        assert has_diag
+
+        let text = app.buffers[0].doc.to_str()
+        let pos = (text.find("resu;") ?? 0) + 4
+        app.buffers[0].set_caret(pos, false)
+        let _ = app.handle_key(32, terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert app.comp_explicit_now
+        let tc = std.perf.now_ns()
+        while std.perf.now_ns() - tc < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.comp_open && app.comp_items.len() > 0 {
+                let has_lsp_detail = false
+                for it in app.comp_items {
+                    if it.detail != "keyword" && it.detail != "buffer" { has_lsp_detail = true; break }
+                }
+                if has_lsp_detail { break }
+            }
+        }
+        assert app.comp_open
+        let found_res = false
+        for it in app.comp_items {
+            if it.label.contains("result") || it.label.contains("return") { found_res = true }
+        }
+        assert found_res
+
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert !app.comp_open
+
+        let t2 = app.buffers[0].doc.to_str()
+        let hv = (t2.find("add_value(1)") ?? 0) + 2
+        app.buffers[0].set_caret(hv, false)
+        app.request_hover()
+        let th = std.perf.now_ns()
+        while std.perf.now_ns() - th < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.hover_open { break }
+        }
+        assert app.hover_open
+        assert app.hover_text.contains("add_value") || app.hover_text.contains("int")
+
+        LspClient.shutdown(move lsp)
+    }
+}
+
+test "typing HTML tag burst leaves no auto popup and Enter expands tag cleanly" {
+    provide { std.sys.SystemFs } {
+        let app = App.new("/tmp")
+        let b = Buffer.new("/tmp/t.html", "")
+        app.buffers = [b]
+        app.active = 0
+        for ch in "<section class=\"hero\">".chars() {
+            let _ = app.handle_key(ch, 0, terminal.KEY_PRESS)
+        }
+        assert !app.comp_auto_now
+        assert !app.comp_open
+        assert app.buffers[0].doc.to_str() == "<section class=\"hero\"></section>"
+        assert app.buffers[0].caret == "<section class=\"hero\">".len()
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "<section class=\"hero\">\n    \n</section>"
+    }
+}
+
+test "smart Enter inside indented tag uses existing indent without multiplying" {
+    let b = Buffer.new("/tmp/i.html", "  <div></div>")
+    b.set_caret(7, false)
+    assert autoclose_newline(mut b)
+    assert b.doc.to_str() == "  <div>\n      \n  </div>"
+}
+
+test "semicolon is never remapped to colon when Kitty protocol is active" {
+    provide { std.sys.SystemFs } {
+        let app = App.new("/tmp")
+        let b = Buffer.new("/tmp/semi.c", "")
+        app.buffers = [b]
+        app.active = 0
+
+        // Legacy / direct unshifted semicolon.
+        let _ = app.handle_key(';', 0, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == ";"
+
+        // Kitty protocol active: Italian/Spanish/French Shift+, delivers code=';' with MOD_SHIFT.
+        app.kitty_keys = true
+        let _ = app.handle_key(';', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == ";;"
+
+        // Kitty US Shift+; arrives from decoder as code=':' with MOD_SHIFT.
+        let _ = app.handle_key(':', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == ";;:"
+
+        // Semicolon typed while completion popup is open inserts into the document too.
+        app.show_local_completions(true)
+        let _ = app.handle_key(';', 0, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == ";;:;"
+
+        // Unnegotiated Kitty CSI u (kitty_keys false) still maps unshifted Shift+; to ':'.
+        app.kitty_keys = false
+        let _ = app.handle_key(';', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == ";;:;:"
+    }
+}
+
+test "Ctrl+N from code focus prompts for real file name and never creates untitled blood" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-cnn")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let app = App.new(root)
+        app.cols = 140
+        app.rows = 40
+        app.new_untitled()
+        app.sidebar.visible = false
+        app.sidebar_focus = false
+        app.focus_editor()
+
+        // Ctrl+N from editor focus prompts instead of opening untitled-1.blood.
+        let _ = app.handle_key('n', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert app.side_prompt_mode == 1
+        assert app.side_prompt == ""
+        assert app.buffers.len() == 1
+        assert app.buffers[0].display_name().starts_with("untitled-")
+
+        // Visible on Ribbon even when terminal is narrow.
+        app.cols = 80
+        let g = terminal.new_grid(80, 40)
+        paint(mut g, app)
+        assert terminal.cell_text(g, 2, 39) == "e" || terminal.cell_text(g, 1, 39) == "n"
+
+        // Type filename with extension and subfolder; creates real file on disk and opens it.
+        for ch in "src/hello.py".chars() {
+            let _ = app.handle_key(ch, 0, terminal.KEY_PRESS)
+        }
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.side_prompt_mode == 0
+        assert std.sys.Fs.exists("${root}/src/hello.py")?
+        assert app.buffers.len() == 2
+        assert app.buffers[app.active].display_name() == "hello.py"
+        assert !app.sidebar_focus
+        assert !app.sidebar.visible // restored hidden state after create
+
+        // Escape cancels without creating a file or changing buffers.
+        let _ = app.handle_key('n', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        for ch in "scratch.rs".chars() { let _ = app.handle_key(ch, 0, terminal.KEY_PRESS) }
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert app.side_prompt_mode == 0
+        assert !std.sys.Fs.exists("${root}/scratch.rs")?
+        assert app.buffers.len() == 2
+
+        // Refuses to overwrite an existing file.
+        let _ = app.handle_key('n', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        for ch in "src/hello.py".chars() { let _ = app.handle_key(ch, 0, terminal.KEY_PRESS) }
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.buffers.len() == 2
+        assert app.status.contains("already exists")
+    }
+}

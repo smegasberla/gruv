@@ -1,0 +1,699 @@
+namespace gruv
+
+// Cross-line custom lexer state packed into a single u64:
+//   bits 0..15  = block comment nesting depth (0 when not inside a block comment)
+//   bits 16..23 = open multiline string mode (0 none, 1..255 quote byte, 257 triple-quote, 258 Lua long bracket)
+
+fn cs_depth(st: u64) -> u64 { st & 0xFFFFu64 }
+fn cs_qmode(st: u64) -> u64 { (st >> 16u32) & 0xFFu64 }
+fn cs_pack(depth: u64, qmode: u64) -> u64 {
+    ((if depth > 65000u64 { 65000u64 } else { depth }) & 0xFFFFu64) | ((qmode & 0xFFu64) << 16u32)
+}
+
+fn cemit(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) {
+    if end <= start { return }
+    let n_out = out.len()
+    if n_out > 0 {
+        let last_tone = out[n_out - 1].tone
+        if out[n_out - 1].end == start && last_tone == tone {
+            let prev_start = out[n_out - 1].start
+            out.truncate(n_out - 1)
+            out.push(syntax.Span { start: prev_start, end, tone })
+            return
+        }
+    }
+    out.push(syntax.Span { start, end, tone })
+}
+
+fn is_cword(c: u8, dollar: bool) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (dollar && c == '$') || c >= 128u8
+}
+
+fn is_cstart(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128u8
+}
+
+fn is_hex_byte(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn is_cdigit(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == 'x' || c == 'X' || c == 'o' || c == 'O' || c == 'b' || c == 'B' || c == '.' || c == '_'
+}
+
+/// Non-allocating token membership check in a space-separated word blob.
+pub fn blob_has_word(blob: str, word: str) -> bool {
+    let n = blob.len()
+    let wl = word.len()
+    if wl == 0 { return false }
+    let i: u64 = 0
+    while i < n {
+        while i < n && blob.byte(i) == ' ' { i += 1 }
+        if i >= n { break }
+        let s = i
+        while i < n && blob.byte(i) != ' ' { i += 1 }
+        if i - s == wl {
+            let eq_all = true
+            let k: u64 = 0
+            while k < wl {
+                if blob.byte(s + k) != word.byte(k) { eq_all = false; break }
+                k += 1
+            }
+            if eq_all { return true }
+        }
+    }
+    false
+}
+
+fn find_from(text: str, needle: str, from: u64) -> u64 {
+    let nl = needle.len()
+    if nl == 0 { return std.u64.MAX }
+    if from >= text.len() { return std.u64.MAX }
+    let rel = text[from..text.len()].find(needle) ?? std.u64.MAX
+    if rel == std.u64.MAX { return std.u64.MAX }
+    from + rel
+}
+
+/// Returns true when byte offset `off` (0..line.len()) is inside a Comment token on `line`.
+pub fn span_is_comment_at(spans: [syntax.Span], off: u64, is_line_end: bool) -> bool {
+    for sp in spans {
+        if off >= sp.start && off < sp.end { return sp.tone == syntax.Tone.Comment }
+        if is_line_end && off >= sp.start && off <= sp.end { return sp.tone == syntax.Tone.Comment }
+        if off < sp.start { return false }
+    }
+    false
+}
+
+fn lex_markup_line(cfg: LexCfg, st: u64, line: str, mut out: Vec<syntax.Span>) -> u64 {
+    let depth = cs_depth(st)
+    let n = line.len()
+    let at: u64 = 0
+    let bdepth = depth
+    while at < n {
+        if bdepth > 0 {
+            let close = find_from(line, "-->", at)
+            if close == std.u64.MAX {
+                cemit(mut out, at, n, syntax.Tone.Comment)
+                return cs_pack(bdepth, 0)
+            }
+            cemit(mut out, at, close + 3, syntax.Tone.Comment)
+            bdepth -= 1
+            at = close + 3
+            continue
+        }
+        if at + 3 < n && line.byte(at) == '<' && line.byte(at + 1) == '!' && line.byte(at + 2) == '-' && line.byte(at + 3) == '-' {
+            let close = find_from(line, "-->", at + 4)
+            if close == std.u64.MAX {
+                cemit(mut out, at, n, syntax.Tone.Comment)
+                return cs_pack(1u64, 0)
+            }
+            cemit(mut out, at, close + 3, syntax.Tone.Comment)
+            at = close + 3
+            continue
+        }
+        let c = line.byte(at)
+        if c == ' ' || c == '\t' {
+            let s = at
+            while at < n && (line.byte(at) == ' ' || line.byte(at) == '\t') { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Space)
+            continue
+        }
+        if c == '&' {
+            let semi = find_from(line, ";", at + 1)
+            if semi != std.u64.MAX && semi - at <= 16u64 {
+                cemit(mut out, at, semi + 1, syntax.Tone.Constant)
+                at = semi + 1
+                continue
+            }
+        }
+        if c == '<' {
+            // Doctype / processing instruction
+            if at + 1 < n && line.byte(at + 1) == '!' {
+                let gt = find_from(line, ">", at + 2)
+                let end = if gt == std.u64.MAX { n } else { gt + 1 }
+                cemit(mut out, at, end, syntax.Tone.Keyword)
+                at = end
+                continue
+            }
+            if at + 1 < n && (line.byte(at + 1) == '?' || ((line.byte(at + 1) >= 'a' && line.byte(at + 1) <= 'z') || (line.byte(at + 1) >= 'A' && line.byte(at + 1) <= 'Z')) || line.byte(at + 1) == '/') {
+                cemit(mut out, at, at + 1, syntax.Tone.Operator)
+                at += 1
+                if at < n && line.byte(at) == '/' {
+                    cemit(mut out, at, at + 1, syntax.Tone.Operator)
+                    at += 1
+                }
+                let ns = at
+                while at < n && is_cword(line.byte(at), false) { at += 1 }
+                cemit(mut out, ns, at, syntax.Tone.Keyword)
+                // Attributes up to '>'
+                let open_tag = true
+                while at < n {
+                    let ch = line.byte(at)
+                    if ch == ' ' || ch == '\t' {
+                        let s = at
+                        while at < n && (line.byte(at) == ' ' || line.byte(at) == '\t') { at += 1 }
+                        cemit(mut out, s, at, syntax.Tone.Space)
+                    } else if ch == '>' || (ch == '/' && at + 1 < n && line.byte(at + 1) == '>') {
+                        let end = if ch == '/' { at + 2 } else { at + 1 }
+                        cemit(mut out, at, end, syntax.Tone.Operator)
+                        at = end
+                        open_tag = false
+                        break
+                    } else if ch == '"' || ch == '\'' {
+                        let q = ch
+                        let s = at
+                        at += 1
+                        while at < n && line.byte(at) != q {
+                            if line.byte(at) == '\\' { at += 1 }
+                            at += 1
+                        }
+                        if at < n { at += 1 }
+                        cemit(mut out, s, at, syntax.Tone.StringLit)
+                    } else {
+                        // attribute name up to =, >, space
+                        let s = at
+                        while at < n && line.byte(at) != '=' && line.byte(at) != '>' && line.byte(at) != ' ' && line.byte(at) != '\t' { at += 1 }
+                        if at == s { at += 1 }
+                        cemit(mut out, s, at, syntax.Tone.Property)
+                        if at < n && line.byte(at) == '=' {
+                            cemit(mut out, at, at + 1, syntax.Tone.Operator)
+                            at += 1
+                        }
+                    }
+                }
+                if open_tag {
+                    // Unclosed tag on this line: leave tag state clean for next line.
+                    return cs_pack(0, 0)
+                }
+                continue
+            }
+        }
+        cemit(mut out, at, at + 1, syntax.Tone.Plain)
+        at += 1
+    }
+    cs_pack(0, 0)
+}
+
+fn lex_markdown_line(st: u64, line: str, mut out: Vec<syntax.Span>) -> u64 {
+    // Encode markdown fenced-block flag in qmode = 99.
+    let qm = cs_qmode(st)
+    let n = line.len()
+    let at: u64 = 0
+    while at < n && (line.byte(at) == ' ' || line.byte(at) == '\t') { at += 1 }
+    let trimmed = if at < n { line[at..n] } else { "" }
+    if qm == 99u64 {
+        cemit(mut out, 0, at, syntax.Tone.Space)
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            cemit(mut out, at, n, syntax.Tone.Operator)
+            return cs_pack(0, 0)
+        }
+        cemit(mut out, at, n, syntax.Tone.StringLit)
+        return cs_pack(0, 99u64)
+    }
+    cemit(mut out, 0, at, syntax.Tone.Space)
+    if at >= n { return cs_pack(0, 0) }
+    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        cemit(mut out, at, n, syntax.Tone.Operator)
+        return cs_pack(0, 99u64)
+    }
+    // Headings: # .. ######
+    if trimmed.starts_with("#") {
+        cemit(mut out, at, n, syntax.Tone.Keyword)
+        return cs_pack(0, 0)
+    }
+    // Horizontal rule
+    if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+        cemit(mut out, at, n, syntax.Tone.Operator)
+        return cs_pack(0, 0)
+    }
+    // Blockquote
+    if line.byte(at) == '>' {
+        cemit(mut out, at, at + 1, syntax.Tone.Operator)
+        cemit(mut out, at + 1, n, syntax.Tone.Comment)
+        return cs_pack(0, 0)
+    }
+    // List bullets
+    if (line.byte(at) == '-' || line.byte(at) == '*' || line.byte(at) == '+') && at + 1 < n && line.byte(at + 1) == ' ' {
+        cemit(mut out, at, at + 1, syntax.Tone.Keyword)
+        cemit(mut out, at + 1, at + 2, syntax.Tone.Space)
+        at += 2
+    }
+
+    while at < n {
+        let c = line.byte(at)
+        if c == ' ' || c == '\t' {
+            let s = at
+            while at < n && (line.byte(at) == ' ' || line.byte(at) == '\t') { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Space)
+        } else if c == '`' {
+            let close = find_from(line, "`", at + 1)
+            let end = if close == std.u64.MAX { n } else { close + 1 }
+            cemit(mut out, at, end, syntax.Tone.StringLit)
+            at = end
+        } else if c == '*' && at + 1 < n && line.byte(at + 1) == '*' {
+            let close = find_from(line, "**", at + 2)
+            let end = if close == std.u64.MAX { n } else { close + 2 }
+            cemit(mut out, at, end, syntax.Tone.Keyword)
+            at = end
+        } else if c == '*' || c == '_' {
+            let close = find_from(line, std.text.from_scalar(c.to_u32()), at + 1)
+            if close != std.u64.MAX && close > at + 1 {
+                cemit(mut out, at, close + 1, syntax.Tone.Type)
+                at = close + 1
+            } else {
+                cemit(mut out, at, at + 1, syntax.Tone.Plain)
+                at += 1
+            }
+        } else if c == '[' {
+            let rb = find_from(line, "](", at + 1)
+            if rb != std.u64.MAX {
+                let rp = find_from(line, ")", rb + 2)
+                if rp != std.u64.MAX {
+                    cemit(mut out, at, rb + 1, syntax.Tone.Function)
+                    cemit(mut out, rb + 1, rp, syntax.Tone.StringLit)
+                    cemit(mut out, rp, rp + 1, syntax.Tone.Punctuation)
+                    at = rp + 1
+                    continue
+                }
+            }
+            cemit(mut out, at, at + 1, syntax.Tone.Punctuation)
+            at += 1
+        } else {
+            cemit(mut out, at, at + 1, syntax.Tone.Plain)
+            at += 1
+        }
+    }
+    cs_pack(0, 0)
+}
+
+fn lex_css_line(cfg: LexCfg, st: u64, line: str, mut out: Vec<syntax.Span>) -> u64 {
+    let n = line.len()
+    let at: u64 = 0
+    let b_depth = cs_depth(st)
+    let brace_d: u64 = 0
+    while at < n {
+        if b_depth > 0 {
+            let close = find_from(line, "*/", at)
+            if close == std.u64.MAX {
+                cemit(mut out, at, n, syntax.Tone.Comment)
+                return cs_pack(b_depth, 0)
+            }
+            cemit(mut out, at, close + 2, syntax.Tone.Comment)
+            b_depth -= 1
+            at = close + 2
+            continue
+        }
+        if line.byte(at) == '/' && at + 1 < n {
+            if line.byte(at + 1) == '*' {
+                let close = find_from(line, "*/", at + 2)
+                if close == std.u64.MAX {
+                    cemit(mut out, at, n, syntax.Tone.Comment)
+                    return cs_pack(1u64, 0)
+                }
+                cemit(mut out, at, close + 2, syntax.Tone.Comment)
+                at = close + 2
+                continue
+            }
+            if line.byte(at + 1) == '/' && cfg.line_cmt == "//" {
+                cemit(mut out, at, n, syntax.Tone.Comment)
+                return cs_pack(0, 0)
+            }
+        }
+        let c = line.byte(at)
+        if c == ' ' || c == '\t' {
+            let s = at
+            while at < n && (line.byte(at) == ' ' || line.byte(at) == '\t') { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Space)
+            continue
+        }
+        if c == '{' { brace_d += 1; cemit(mut out, at, at + 1, syntax.Tone.Punctuation); at += 1; continue }
+        if c == '}' { if brace_d > 0 { brace_d -= 1 }; cemit(mut out, at, at + 1, syntax.Tone.Punctuation); at += 1; continue }
+        if c == '"' || c == '\'' {
+            let q = c
+            let s = at
+            at += 1
+            while at < n && line.byte(at) != q {
+                if line.byte(at) == '\\' { at += 1 }
+                at += 1
+            }
+            if at < n { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.StringLit)
+            continue
+        }
+        if c == '#' {
+            let s = at
+            at += 1
+            let hs = at
+            while at < n && is_hex_byte(line.byte(at)) { at += 1 }
+            let hl = at - hs
+            if hl == 3u64 || hl == 4u64 || hl == 6u64 || hl == 8u64 {
+                cemit(mut out, s, at, syntax.Tone.Number)
+            } else {
+                while at < n && is_cword(line.byte(at), false) { at += 1 }
+                cemit(mut out, s, at, syntax.Tone.Type)
+            }
+            continue
+        }
+        if c == '.' && at + 1 < n && is_cstart(line.byte(at + 1)) {
+            let s = at
+            at += 1
+            while at < n && is_cword(line.byte(at), false) { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Function)
+            continue
+        }
+        if c == '@' {
+            let s = at
+            at += 1
+            while at < n && is_cword(line.byte(at), true) { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Keyword)
+            continue
+        }
+        if c >= '0' && c <= '9' {
+            let s = at
+            while at < n && (is_cdigit(line.byte(at)) || line.byte(at) == '%') { at += 1 }
+            // CSS units like px, rem, vh after numeric prefix
+            if at < n && line.byte(at) == 'p' { }
+            cemit(mut out, s, at, syntax.Tone.Number)
+            while at < n && is_cword(line.byte(at), false) && (line.byte(at) != '_' ) {
+                // unit letters
+                let nb = line.byte(at)
+                let is_u = (nb >= 'a' && nb <= 'z') || (nb >= 'A' && nb <= 'Z')
+                if !is_u { break }
+                at += 1
+            }
+            continue
+        }
+        if is_cstart(c) || c == '-' || c == '$' {
+            let s = at
+            while at < n && (is_cword(line.byte(at), true) || line.byte(at) == '-') { at += 1 }
+            let w = line[s..at]
+            let k = at
+            while k < n && (line.byte(k) == ' ' || line.byte(k) == '\t') { k += 1 }
+            if k < n && line.byte(k) == ':' && (k + 1 >= n || line.byte(k + 1) != ':') {
+                if brace_d > 0 || w.starts_with("$") {
+                    cemit(mut out, s, at, syntax.Tone.Property)
+                } else {
+                    cemit(mut out, s, at, syntax.Tone.Type)
+                }
+            } else if w.starts_with("$") {
+                cemit(mut out, s, at, syntax.Tone.Variable)
+            } else if blob_has_word(cfg.kw, w) {
+                cemit(mut out, s, at, syntax.Tone.Keyword)
+            } else if blob_has_word(cfg.consts, w) {
+                cemit(mut out, s, at, syntax.Tone.Constant)
+            } else if k < n && line.byte(k) == '(' {
+                cemit(mut out, s, at, syntax.Tone.Function)
+            } else {
+                cemit(mut out, s, at, syntax.Tone.Plain)
+            }
+            continue
+        }
+        if c == '(' || c == ')' || c == '[' || c == ']' || c == ';' || c == ':' || c == ',' {
+            cemit(mut out, at, at + 1, syntax.Tone.Punctuation)
+        } else {
+            cemit(mut out, at, at + 1, syntax.Tone.Operator)
+        }
+        at += 1
+    }
+    cs_pack(b_depth, 0)
+}
+
+fn lex_code_line(cfg: LexCfg, st: u64, line: str, mut out: Vec<syntax.Span>) -> u64 {
+    let n = line.len()
+    let at: u64 = 0
+    let b_depth = cs_depth(st)
+    let qm = cs_qmode(st)
+    let bo_len = cfg.block_open.len()
+    let bc_len = cfg.block_close.len()
+    let lc_len = cfg.line_cmt.len()
+
+    while at < n {
+        // 1. Inside a multiline string (triple-quote or Lua [[...]] or backtick).
+        if qm != 0u64 {
+            if qm == 257u64 {
+                let close = find_from(line, "\"\"\"", at)
+                if close == std.u64.MAX {
+                    cemit(mut out, at, n, syntax.Tone.StringLit)
+                    return cs_pack(b_depth, 257u64)
+                }
+                cemit(mut out, at, close + 3, syntax.Tone.StringLit)
+                at = close + 3
+                qm = 0
+                continue
+            }
+            if qm == 258u64 {
+                let close = find_from(line, "]]", at)
+                if close == std.u64.MAX {
+                    cemit(mut out, at, n, syntax.Tone.StringLit)
+                    return cs_pack(b_depth, 258u64)
+                }
+                cemit(mut out, at, close + 2, syntax.Tone.StringLit)
+                at = close + 2
+                qm = 0
+                continue
+            }
+            // Backtick string continuing across lines (qmode == 96).
+            let q = qm.to_u8()
+            let s = at
+            while at < n {
+                let ch = line.byte(at)
+                if ch == '\\' { at += 2; continue }
+                at += 1
+                if ch == q { break }
+            }
+            let closed = at <= n && at > s && line.byte(at - 1) == q
+            cemit(mut out, s, if at > n { n } else { at }, syntax.Tone.StringLit)
+            if closed { qm = 0 }
+            else { return cs_pack(b_depth, qm) }
+            continue
+        }
+
+        // 2. Inside block comment.
+        if b_depth > 0 {
+            let s = at
+            let close = find_from(line, cfg.block_close, at)
+            if close == std.u64.MAX {
+                cemit(mut out, s, n, syntax.Tone.Comment)
+                return cs_pack(b_depth, 0)
+            }
+            if cfg.nest_block {
+                let next_open = find_from(line, cfg.block_open, at)
+                if next_open != std.u64.MAX && next_open < close {
+                    // Handle nested open before close
+                    cemit(mut out, s, next_open + bo_len, syntax.Tone.Comment)
+                    at = next_open + bo_len
+                    b_depth += 1
+                    continue
+                }
+            }
+            cemit(mut out, s, close + bc_len, syntax.Tone.Comment)
+            b_depth -= 1
+            at = close + bc_len
+            continue
+        }
+
+        // 3. Block comment opener (checked before line comment for Lua --[[).
+        if bo_len > 0 && at + bo_len <= n && line[at..at + bo_len] == cfg.block_open {
+            let s = at
+            at += bo_len
+            b_depth = 1
+            // Scan to the matching close, honoring nesting on the same line.
+            let done = false
+            while !done {
+                let close = find_from(line, cfg.block_close, at)
+                if close == std.u64.MAX { break }
+                let next_open = if cfg.nest_block { find_from(line, cfg.block_open, at) } else { std.u64.MAX }
+                if next_open != std.u64.MAX && next_open < close {
+                    at = next_open + bo_len
+                    b_depth += 1
+                } else {
+                    at = close + bc_len
+                    b_depth -= 1
+                    if b_depth == 0 { done = true }
+                }
+            }
+            cemit(mut out, s, at, syntax.Tone.Comment)
+            continue
+        }
+
+        // 4. Line comment.
+        if lc_len > 0 && at + lc_len <= n && line[at..at + lc_len] == cfg.line_cmt {
+            cemit(mut out, at, n, syntax.Tone.Comment)
+            return cs_pack(0, 0)
+        }
+
+        let c = line.byte(at)
+        if c == ' ' || c == '\t' {
+            let s = at
+            while at < n && (line.byte(at) == ' ' || line.byte(at) == '\t') { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Space)
+            continue
+        }
+
+        // C#-style # directives (only when '#' is not a comment marker).
+        if c == '#' && cfg.line_cmt != "#" {
+            let s = at
+            let k = at
+            while k < n && line.byte(k) != ' ' && line.byte(k) != '\t' { k += 1 }
+            cemit(mut out, s, k, syntax.Tone.Keyword)
+            at = k
+            continue
+        }
+
+        // Preprocessor-style directives for Make/CMake etc are covered by keywords above.
+
+        // @annotations / @decorators / @attributes
+        if c == '@' && at + 1 < n && is_cstart(line.byte(at + 1)) {
+            let s = at
+            at += 1
+            while at < n && is_cword(line.byte(at), true) { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Keyword)
+            continue
+        }
+
+        // Erlang $c char literal
+        if cfg.dollar_char && c == '$' && at + 1 < n {
+            let end = if line.byte(at + 1) == '\\' && at + 2 < n { at + 3 } else { at + 2 }
+            cemit(mut out, at, if end < n { end } else { n }, syntax.Tone.StringLit)
+            at = if end < n { end } else { n }
+            continue
+        }
+
+        // Lua [[...]] long strings
+        if cfg.lua_long && c == '[' && at + 1 < n && line.byte(at + 1) == '[' {
+            let close = find_from(line, "]]", at + 2)
+            if close == std.u64.MAX {
+                cemit(mut out, at, n, syntax.Tone.StringLit)
+                return cs_pack(b_depth, 258u64)
+            }
+            cemit(mut out, at, close + 2, syntax.Tone.StringLit)
+            at = close + 2
+            continue
+        }
+
+        // Triple-quoted strings
+        if cfg.triple && c == '"' && at + 2 < n && line[at..at + 3] == "\"\"\"" {
+            let close = find_from(line, "\"\"\"", at + 3)
+            if close == std.u64.MAX {
+                cemit(mut out, at, n, syntax.Tone.StringLit)
+                return cs_pack(b_depth, 257u64)
+            }
+            cemit(mut out, at, close + 3, syntax.Tone.StringLit)
+            at = close + 3
+            continue
+        }
+
+        // Short char literal for languages with 'a' type variables (Haskell, OCaml, Elm, F#).
+        if cfg.char_short && c == '\'' {
+            let found: u64 = 0
+            let max_scan = if at + 8u64 < n { at + 8u64 } else { n }
+            let j = at + 1
+            while j < max_scan {
+                if line.byte(j) == '\\' { j += 2; continue }
+                if line.byte(j) == '\'' { found = j + 1; break }
+                j += 1
+            }
+            if found > 0 {
+                cemit(mut out, at, found, syntax.Tone.StringLit)
+                at = found
+                continue
+            }
+            cemit(mut out, at, at + 1, syntax.Tone.Punctuation)
+            at += 1
+            continue
+        }
+
+        if c == '"' || (c == '\'' && cfg.squote) || (c == '`' && cfg.bquote) {
+            let q = c
+            let s = at
+            at += 1
+            let closed = false
+            while at < n {
+                if line.byte(at) == '\\' { at += 2; continue }
+                if line.byte(at) == q { at += 1; closed = true; break }
+                at += 1
+            }
+            if at > n { at = n }
+            cemit(mut out, s, at, syntax.Tone.StringLit)
+            if !closed && c == '`' {
+                return cs_pack(b_depth, 96u64)
+            }
+            continue
+        }
+
+        if c >= '0' && c <= '9' {
+            let s = at
+            while at < n && is_cdigit(line.byte(at)) { at += 1 }
+            cemit(mut out, s, at, syntax.Tone.Number)
+            continue
+        }
+
+        if is_cstart(c) || c == '$' {
+            let s = at
+            while at < n && is_cword(line.byte(at), true) { at += 1 }
+            let w = line[s..at]
+            let k = at
+            while k < n && (line.byte(k) == ' ' || line.byte(k) == '\t') { k += 1 }
+            let prev = s
+            while prev > 0 && (line.byte(prev - 1) == ' ' || line.byte(prev - 1) == '\t') { prev -= 1 }
+            let after_dot = prev > 0 && line.byte(prev - 1) == '.'
+            if blob_has_word(cfg.kw, w) {
+                cemit(mut out, s, at, syntax.Tone.Keyword)
+            } else if blob_has_word(cfg.types, w) {
+                cemit(mut out, s, at, syntax.Tone.Type)
+            } else if blob_has_word(cfg.consts, w) {
+                cemit(mut out, s, at, syntax.Tone.Constant)
+            } else if after_dot {
+                cemit(mut out, s, at, syntax.Tone.Property)
+            } else if k < n && line.byte(k) == '(' {
+                cemit(mut out, s, at, syntax.Tone.Function)
+            } else {
+                cemit(mut out, s, at, syntax.Tone.Plain)
+            }
+            continue
+        }
+
+        // Non-ASCII or single punctuation/operator byte — advance by full UTF-8 char.
+        let nb = ui.doc.boundary(line, at + 1, .After)
+        let adv = if nb > at { nb } else { at + 1 }
+        if c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ';' || c == '.' || c == ',' {
+            cemit(mut out, at, adv, syntax.Tone.Punctuation)
+        } else if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '=' || c == '<' || c == '>' || c == '!' || c == '&' || c == '|' || c == '^' || c == '~' || c == ':' || c == '?' {
+            cemit(mut out, at, adv, syntax.Tone.Operator)
+        } else {
+            cemit(mut out, at, adv, syntax.Tone.Plain)
+        }
+        at = adv
+    }
+    cs_pack(b_depth, qm)
+}
+
+/// Lexes one line using Gruv's built-in custom language lexer; returns the state for the next line.
+pub fn lex_custom_line(cfg: LexCfg, st: u64, line: str, mut out: Vec<syntax.Span>) -> u64 {
+    out.clear()
+    if line.len() == 0 { return st }
+    let res = if cfg.style == "markup" {
+        lex_markup_line(cfg, st, line, mut out)
+    } else if cfg.style == "markdown" {
+        lex_markdown_line(st, line, mut out)
+    } else if cfg.style == "css" {
+        lex_css_line(cfg, st, line, mut out)
+    } else {
+        lex_code_line(cfg, st, line, mut out)
+    }
+    // Guarantee full contiguous coverage of [0, line.len()) so rendering offsets stay exact.
+    let n = line.len()
+    if out.len() == 0 || out[0].start != 0 || out[out.len() - 1].end < n {
+        // Normalize rare uncovered gaps (should not occur with cemit, but keep renderer exact).
+        let fixed: Vec<syntax.Span> = []
+        let pos: u64 = 0
+        for sp in out {
+            if sp.start > pos { fixed.push(syntax.Span { start: pos, end: sp.start, tone: syntax.Tone.Plain }) }
+            if sp.end > sp.start { fixed.push(sp) }
+            if sp.end > pos { pos = sp.end }
+        }
+        if pos < n { fixed.push(syntax.Span { start: pos, end: n, tone: syntax.Tone.Plain }) }
+        out = move fixed
+    }
+    res
+}

@@ -1,0 +1,86 @@
+namespace gruv
+
+/// Ember Darkroom palette mapped to 24-bit terminal colors (design/palette.json).
+pub struct Palette {
+    pub bg: terminal.Color = terminal.hex_color(0x191512)
+    pub sidebar_bg: terminal.Color = terminal.hex_color(0x14110E)
+    pub trail_bg: terminal.Color = terminal.hex_color(0x191512)
+    pub ribbon_bg: terminal.Color = terminal.hex_color(0x1B1713)
+    pub header_bg: terminal.Color = terminal.hex_color(0x221D18)
+    pub cursor_line_bg: terminal.Color = terminal.hex_color(0x1F1A16)
+    pub selection_bg: terminal.Color = terminal.hex_color(0x3A2B1F)
+    pub find_match_bg: terminal.Color = terminal.hex_color(0x4D3A26)
+    pub lens_bg: terminal.Color = terminal.hex_color(0x1E1915)
+    pub hover_bg: terminal.Color = terminal.hex_color(0x2C251E)
+    pub active_pill_bg: terminal.Color = terminal.hex_color(0x26201A)
+    pub sidebar_active_bg: terminal.Color = terminal.hex_color(0x231D17)
+    pub sidebar_sel_bg: terminal.Color = terminal.hex_color(0x33281E)
+    pub border: terminal.Color = terminal.hex_color(0x2E2720)
+    pub border_bright: terminal.Color = terminal.hex_color(0x4E3F32)
+    pub scope_rail: terminal.Color = terminal.hex_color(0x5A4937)
+    pub scope_rail_hot: terminal.Color = terminal.hex_color(0xB08B56)
+
+    pub fg: terminal.Color = terminal.hex_color(0xEDE3D2)
+    pub fg_muted: terminal.Color = terminal.hex_color(0xA89988)
+    pub fg_dim: terminal.Color = terminal.hex_color(0x8C8073)
+    pub fg_faint: terminal.Color = terminal.hex_color(0x73685C)
+    pub line_no: terminal.Color = terminal.hex_color(0x73685C)
+    pub line_no_active: terminal.Color = terminal.hex_color(0xE8B478)
+
+    pub accent: terminal.Color = terminal.hex_color(0xFF6B45)
+    pub accent_soft: terminal.Color = terminal.hex_color(0xFF8C6B)
+    pub accent_fg: terminal.Color = terminal.hex_color(0x191512)
+    pub brass: terminal.Color = terminal.hex_color(0xEDB55E)
+    pub sage: terminal.Color = terminal.hex_color(0x9AD089)
+    pub warning: terminal.Color = terminal.hex_color(0xE8B44F)
+    pub danger: terminal.Color = terminal.hex_color(0xFF5C4D)
+
+    pub syn_keyword: terminal.Color = terminal.hex_color(0xFF7A59)
+    pub syn_control: terminal.Color = terminal.hex_color(0xFF6B45)
+    pub syn_function: terminal.Color = terminal.hex_color(0xEDB55E)
+    pub syn_type: terminal.Color = terminal.hex_color(0x7CC5BE)
+    pub syn_string: terminal.Color = terminal.hex_color(0xA6C98A)
+    pub syn_number: terminal.Color = terminal.hex_color(0xCEA0E8)
+    pub syn_const: terminal.Color = terminal.hex_color(0xCEA0E8)
+    pub syn_prop: terminal.Color = terminal.hex_color(0xE3B88B)
+    pub syn_comment: terminal.Color = terminal.hex_color(0x7E7265)
+    pub syn_op: terminal.Color = terminal.hex_color(0xB9AB99)
+    pub syn_punct: terminal.Color = terminal.hex_color(0x9E9182)
+    pub syn_plain: terminal.Color = terminal.hex_color(0xEDE3D2)
+}
+
+pub fn pal() -> Palette { Palette {} }
+
+pub fn sty(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.Style { fg: fg, bg: bg, attr: terminal.ATTR_NONE }
+}
+
+pub fn sty_bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.Style { fg: fg, bg: bg, attr: terminal.ATTR_BOLD }
+}
+
+pub fn sty_italic(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.Style { fg: fg, bg: bg, attr: terminal.ATTR_ITALIC }
+}
+
+/// Maps a pkg/syntax tone to its style under an explicit palette on background bg.
+pub fn tone_style_in(p: Palette, tone: syntax.Tone, bg: terminal.Color) -> terminal.Style {
+    match tone {
+        .Keyword => sty(p.syn_keyword, bg),
+        .StringLit => sty(p.syn_string, bg),
+        .Comment => sty_italic(p.syn_comment, bg),
+        .Number => sty(p.syn_number, bg),
+        .Type => sty(p.syn_type, bg),
+        .Function => sty(p.syn_function, bg),
+        .Property => sty(p.syn_prop, bg),
+        .Parameter => sty(p.fg_muted, bg),
+        .Variable => sty(p.syn_plain, bg),
+        .Constant => sty(p.syn_const, bg),
+        .Operator => sty(p.syn_op, bg),
+        .Punctuation => sty(p.syn_punct, bg),
+        .Addition => sty(p.sage, bg),
+        .Deletion => sty(p.danger, bg),
+        .Info => sty(p.brass, bg),
+        .Plain | .Space => sty(p.syn_plain, bg),
+    }
+}

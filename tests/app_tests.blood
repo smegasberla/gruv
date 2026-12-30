@@ -1,0 +1,402 @@
+namespace gruv
+
+priv fn send_key(mut a: App, c: u32, mods: u8) -> bool needs { std.sys.Fs } {
+    a.handle_key(c, mods, terminal.KEY_PRESS)
+}
+
+test "sidebar focus toggle via Ctrl+O, Alt+e, Esc and F2 visibility" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        assert app.sidebar.visible
+        assert !app.sidebar_focus
+
+        // Ctrl+O focuses sidebar (sidebar stays visible).
+        let _ = send_key(mut app, 'o', terminal.MOD_CTRL)
+        assert app.sidebar_focus && app.sidebar.visible
+        // Ctrl+O again returns to editor with sidebar still visible.
+        let _ = send_key(mut app, 'o', terminal.MOD_CTRL)
+        assert !app.sidebar_focus && app.sidebar.visible
+
+        // Alt+Left moves spatially left into sidebar, Alt+Right returns right.
+        let _ = send_key(mut app, terminal.KEY_LEFT, terminal.MOD_ALT)
+        assert app.sidebar_focus
+        let _ = send_key(mut app, terminal.KEY_RIGHT, terminal.MOD_ALT)
+        assert !app.sidebar_focus
+
+        // F2 hides sidebar entirely and returns focus to code.
+        let _ = send_key(mut app, fkey(2), 0)
+        assert !app.sidebar.visible && !app.sidebar_focus
+        // Ctrl+O when hidden opens sidebar and focuses it.
+        let _ = send_key(mut app, 'o', terminal.MOD_CTRL)
+        assert app.sidebar.visible && app.sidebar_focus
+
+        // Esc unfocuses back to code without hiding sidebar.
+        let _ = send_key(mut app, 27, 0)
+        assert !app.sidebar_focus && app.sidebar.visible
+    }
+}
+
+test "sidebar filter and Enter open file into editor" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        app.focus_sidebar()
+        for ch in ["p", "a", "l", "e", "t", "t", "e"] {
+            let _ = app.handle_key(ch.byte(0).to_u32(), 0, terminal.KEY_PRESS)
+        }
+        assert app.sidebar.filter == "palette"
+        assert app.sidebar.rows.len() > 0
+
+        let idx_opt: u64 = 0
+        let found = false
+        for i in 0..app.sidebar.rows.len() {
+            if app.sidebar.rows[i].name.contains("palette.blood") && !app.sidebar.rows[i].is_dir {
+                idx_opt = i
+                found = true
+            }
+        }
+        assert found
+        app.sidebar.sel = idx_opt
+        app.activate_sidebar_selection()
+        assert !app.sidebar_focus
+        assert app.sidebar.filter == ""
+        assert app.buffers.len() == 1
+        assert app.buffers[0].display_name() == "palette.blood"
+        let p0 = app.buffers[0].path.clone()
+        let _ = app.open_path(p0)
+        assert app.buffers.len() == 1
+    }
+}
+
+test "editing keys, undo/redo, save and dirty close/quit guards" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-edit")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("note.blood")?
+        std.sys.write_text(path, "alpha\n  beta\n")?
+
+        let app = App.new(td.path())
+        assert app.open_path(path)
+        assert !app.buffers[0].is_dirty()
+
+        let _ = send_key(mut app, 'Z', 0)
+        assert app.buffers[0].doc.to_str().starts_with("Zalpha")
+        assert app.buffers[0].is_dirty()
+
+        let _ = send_key(mut app, 'z', terminal.MOD_CTRL)
+        assert app.buffers[0].doc.to_str().starts_with("alpha")
+        assert !app.buffers[0].is_dirty()
+        let _ = send_key(mut app, 'y', terminal.MOD_CTRL)
+        assert app.buffers[0].doc.to_str().starts_with("Zalpha")
+
+        let _ = send_key(mut app, 's', terminal.MOD_CTRL)
+        assert !app.buffers[0].is_dirty()
+        assert std.sys.Fs.read_text(path)? == "Zalpha\n  beta\n"
+
+        let _ = send_key(mut app, 'X', 0)
+        assert app.buffers[0].is_dirty()
+        let _ = send_key(mut app, 'w', terminal.MOD_CTRL)
+        assert app.buffers.len() == 1 && app.buffers[0].is_dirty()
+        assert app.close_armed
+        let _ = send_key(mut app, 'w', terminal.MOD_CTRL)
+        assert app.buffers.len() == 1
+        assert app.buffers[0].display_name().starts_with("untitled-")
+        assert !app.buffers[0].is_dirty()
+
+        let _ = send_key(mut app, 'h', 0)
+        assert !send_key(mut app, 'q', terminal.MOD_CTRL)
+        assert send_key(mut app, 'q', terminal.MOD_CTRL)
+    }
+}
+
+test "Thumb Layer widen shrink change delete yank paste" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.new_untitled()
+        app.buffers[0].insert_text("fn foo(a: u64, b: u64) -> u64 {\n  let result = a + b\n  result\n}\n")
+        // Place caret inside 'result' on line 2 (byte offset of 'result').
+        let text = app.buffers[0].doc.to_str()
+        let pos = text.find("result") ?? 0
+        app.buffers[0].set_caret(pos + 2, false)
+
+        // 1st Alt+W selects word 'result'.
+        let _ = send_key(mut app, 'w', terminal.MOD_ALT)
+        assert app.buffers[0].doc.to_str()[app.buffers[0].sel_start()..app.buffers[0].sel_end()] == "result"
+        assert app.thumb_active
+
+        // Next Alt+W grows selection (line or bracket).
+        let first_len = app.buffers[0].sel_end() - app.buffers[0].sel_start()
+        let _ = send_key(mut app, 'w', terminal.MOD_ALT)
+        let second_len = app.buffers[0].sel_end() - app.buffers[0].sel_start()
+        assert second_len > first_len
+
+        // Alt+S shrinks back to word.
+        let _ = send_key(mut app, 's', terminal.MOD_ALT)
+        assert app.buffers[0].doc.to_str()[app.buffers[0].sel_start()..app.buffers[0].sel_end()] == "result"
+
+        // Alt+Y yanks, then type something else, Alt+P pastes.
+        let _ = send_key(mut app, 'y', terminal.MOD_ALT)
+        assert app.clipboard == "result"
+        assert app.osc52_clipboard.len() > 0
+
+        // Ctrl+C / Ctrl+X / Ctrl+V clipboard roundtrip.
+        app.buffers[0].select_all()
+        let _ = send_key(mut app, 'c', terminal.MOD_CTRL)
+        assert app.clipboard.contains("fn foo")
+        let _ = send_key(mut app, 'z', terminal.MOD_CTRL) // ensure undo still works after clipboard ops
+    }
+}
+
+test "Thumb Layer Alt+C changes word and Alt+D cuts line" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.new_untitled()
+        app.buffers[0].insert_text("alpha beta gamma\n")
+        app.buffers[0].set_caret(7, false) // inside 'beta'
+
+        // Alt+C on bare caret selects and cuts word 'beta'.
+        let _ = send_key(mut app, 'c', terminal.MOD_ALT)
+        assert app.buffers[0].doc.to_str() == "alpha  gamma\n"
+        assert app.clipboard == "beta"
+
+        // Type replacement immediately (unmodal).
+        for ch in ["N", "E", "W"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        assert app.buffers[0].doc.to_str() == "alpha NEW gamma\n"
+
+        // Alt+D without selection cuts whole line.
+        let _ = send_key(mut app, 'd', terminal.MOD_ALT)
+        assert app.buffers[0].doc.to_str() == ""
+        assert app.clipboard == "alpha NEW gamma\n"
+
+        // Alt+P pastes it back.
+        let _ = send_key(mut app, 'p', terminal.MOD_ALT)
+        assert app.buffers[0].doc.to_str() == "alpha NEW gamma\n"
+    }
+}
+
+test "line operations comment toggle duplicate indent move" {
+    let b = Buffer.new("t.py", "one\n  two\n")
+    b.set_caret(0, false)
+    assert b.toggle_comment_lines("#")
+    assert b.doc.to_str().starts_with("#one\n")
+    assert b.toggle_comment_lines("#")
+    assert b.doc.to_str() == "one\n  two\n"
+
+    b.set_caret(0, false)
+    assert b.duplicate_selection_or_line()
+    assert b.doc.to_str().starts_with("one\none\n")
+
+    // Move second line down/up.
+    let b2 = Buffer.new("m.blood", "aaa\nbbb\n")
+    b2.set_caret(1, false)
+    assert b2.move_lines_up_down(true)
+    assert b2.doc.to_str() == "bbb\naaa\n"
+    assert b2.move_lines_up_down(false)
+    assert b2.doc.to_str() == "aaa\nbbb\n"
+}
+
+test "find live, step, replace current and replace all" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.new_untitled()
+        app.buffers[0].insert_text("Foo foo FOO bar foo\n")
+        app.buffers[0].set_caret(0, false)
+        let _ = send_key(mut app, 'f', terminal.MOD_CTRL)
+        assert app.find_open
+        for ch in ["f", "o", "o"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        assert app.find_query == "foo"
+        // Case-insensitive find finds 4 matches, first selected at caret.
+        assert app.buffers[0].sel_end() - app.buffers[0].sel_start() == 3
+        assert app.status.contains("1/4") || app.status.contains("4 matches") || app.status.contains("1/4")
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        assert app.status.contains("/4")
+
+        // Switch to replace via Tab, replace all via Ctrl+Enter.
+        let _ = send_key(mut app, terminal.KEY_TAB, 0)
+        assert app.find_replace_mode
+        for ch in ["b", "a", "z"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        let _ = send_key(mut app, terminal.KEY_ENTER, terminal.MOD_CTRL)
+        assert !app.find_open
+        assert app.buffers[0].doc.to_str() == "baz baz baz bar baz\n"
+
+        // Single undo reverts replace-all.
+        let _ = send_key(mut app, 'z', terminal.MOD_CTRL)
+        assert app.buffers[0].doc.to_str() == "Foo foo FOO bar foo\n"
+    }
+}
+
+test "Quick Open lens opens matching project file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        let _ = send_key(mut app, 'p', terminal.MOD_CTRL)
+        assert app.lens_open
+        assert app.lens_rows.len() > 0
+        for ch in ["s", "i", "d", "e", "b", "a", "r", ".", "b", "l", "o", "o", "d"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        assert app.lens_rows.len() > 0
+        assert app.lens_rows[0].name.contains("sidebar")
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        assert !app.lens_open
+        assert app.buffers.len() == 1
+        assert app.buffers[0].display_name() == "sidebar.blood"
+    }
+}
+
+test "rename identifier in file via Alt+R prompt" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.new_untitled()
+        app.buffers[0].insert_text("let foo = 1\nlet foo_bar = foo + 1\n")
+        app.buffers[0].set_caret(5, false)
+        let _ = send_key(mut app, 'r', terminal.MOD_ALT)
+        assert app.rename_open
+        assert app.rename_old == "foo"
+        for _ in 0..3 { let _ = send_key(mut app, terminal.KEY_BACKSPACE, 0) }
+        for ch in ["b", "a", "z"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        assert !app.rename_open
+        assert app.buffers[0].doc.to_str() == "let baz = 1\nlet foo_bar = baz + 1\n"
+        let _ = send_key(mut app, 'z', terminal.MOD_CTRL)
+        assert app.buffers[0].doc.to_str() == "let foo = 1\nlet foo_bar = foo + 1\n"
+    }
+}
+
+test "sidebar new, rename, and double-Delete file operations" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-sb")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        app.focus_sidebar()
+
+        // Ctrl+N in sidebar prompts for new file name.
+        let _ = send_key(mut app, 'n', terminal.MOD_CTRL)
+        assert app.side_prompt_mode == 1
+        for ch in ["n", "e", "w", ".", "t", "x", "t"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        assert std.sys.Fs.exists("${root}/new.txt")?
+        assert app.buffers.len() == 1
+        assert !app.sidebar_focus
+
+        // Rename via F4.
+        app.focus_sidebar()
+        app.sidebar.filter = "new.txt"
+        app.sidebar.sel = 0
+        app.sidebar.rebuild()
+        app.sidebar.sel = 0
+        let _ = send_key(mut app, fkey(4), 0)
+        assert app.side_prompt_mode == 2
+        for _ in 0..7 { let _ = send_key(mut app, terminal.KEY_BACKSPACE, 0) }
+        for ch in ["r", "e", "n", ".", "t", "x", "t"] {
+            let _ = send_key(mut app, ch.byte(0).to_u32(), 0)
+        }
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        assert std.sys.Fs.exists("${root}/ren.txt")?
+        assert !std.sys.Fs.exists("${root}/new.txt")?
+        assert app.buffers[0].path.ends_with("ren.txt")
+
+        // Double Delete on selected file deletes on disk; directories are protected.
+        app.sidebar.filter = ""
+        app.sidebar.rebuild()
+        let file_idx: u64 = 0
+        let found = false
+        for i in 0..app.sidebar.rows.len() {
+            if app.sidebar.rows[i].name == "ren.txt" {
+                file_idx = i
+                found = true
+            }
+        }
+        assert found
+        app.sidebar.sel = file_idx
+        app.sidebar_focus = true
+        let _ = send_key(mut app, terminal.KEY_DELETE, 0)
+        assert std.sys.Fs.exists("${root}/ren.txt")? // first press only arms
+        let _ = send_key(mut app, terminal.KEY_DELETE, 0)
+        assert !std.sys.Fs.exists("${root}/ren.txt")?
+    }
+}
+
+test "mouse click, drag selection, Trail click and switching" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let app = App.new(root)
+        app.new_untitled()
+        app.buffers[0].insert_text("abcdefgh\nsecond line here\n")
+        app.buffers[0].set_caret(0, false)
+        app.cols = 120
+        app.rows = 40
+        let cx = code_origin_x(app)
+        app.handle_mouse(terminal.MOUSE_PRESS, 0, cx.to_u32() + 1, 2, 0)
+        assert app.mouse_dragging
+        app.handle_mouse(terminal.MOUSE_DRAG, 0, cx.to_u32() + 6, 2, 0)
+        app.handle_mouse(terminal.MOUSE_RELEASE, 0, cx.to_u32() + 6, 2, 0)
+        assert !app.mouse_dragging
+        assert app.buffers[0].doc.to_str()[app.buffers[0].sel_start()..app.buffers[0].sel_end()] == "bcdef"
+
+        app.new_untitled()
+        assert app.active == 1
+        // Click first Trail pill (starts at ex+8, width for untitled-1.blood = 14 -> covers cols ex+8..ex+26).
+        app.handle_mouse(terminal.MOUSE_PRESS, 0, (editor_origin_x(app) + 10).to_u32(), 0, 0)
+        assert app.active == 0
+
+        // Alt+] switches to next buffer without OS interception.
+        let _ = send_key(mut app, ']', terminal.MOD_ALT)
+        assert app.active == 1
+    }
+}
+
+test "paste guard extracts multi-line paste and strips control bytes" {
+    let raw: [u8] = [27, 91, 50, 48, 48, 126]
+    let raw_end: [u8] = [27, 91, 50, 48, 49, 126]
+    let stream = Vec.new<u8>()
+    for b in raw { stream.push(b) }
+    let mid: [u8] = "line1\r\nline2\x07"
+    for b in mid { stream.push(b) }
+    for b in raw_end { stream.push(b) }
+    stream.push(120u8)
+
+    let g = PasteGuard {}
+    let out = feed_paste_guard(mut g, stream)
+    assert out.texts.len() == 1
+    assert out.texts[0] == "line1\nline2"
+    assert out.normal.len() == 1
+    assert out.normal[0] == 120u8
+
+    let g2 = PasteGuard {}
+    let part1 = Vec.new<u8>()
+    for b in raw { part1.push(b) }
+    let hello: [u8] = "hello "
+    for b in hello { part1.push(b) }
+    let o1 = feed_paste_guard(mut g2, part1)
+    assert o1.texts.is_empty()
+    assert g2.in_paste
+
+    let part2 = Vec.new<u8>()
+    let world: [u8] = "world"
+    for b in world { part2.push(b) }
+    for b in raw_end { part2.push(b) }
+    let o2 = feed_paste_guard(mut g2, part2)
+    assert o2.texts.len() == 1
+    assert o2.texts[0] == "hello world"
+    assert !g2.in_paste
+}

@@ -1,0 +1,217 @@
+namespace gruv
+
+test "backspace and delete keys remove characters and words through App.handle_key" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let app = App.new(".")
+        app.new_untitled()
+        app.buffers[0].insert_text("hello world\nsecond line\n")
+        // Place caret at end of line 0 (after "world", offset 11).
+        app.buffers[0].set_caret(11, false)
+
+        // Backspace 0x7f deletes 'd'.
+        assert app.handle_key(terminal.KEY_BACKSPACE, 0, terminal.KEY_PRESS) == false
+        assert app.buffers[0].doc.to_str() == "hello worl\nsecond line\n"
+        // Backspace 0x08 byte also maps to KEY_BACKSPACE in terminal input; simulate two more backspaces.
+        assert app.handle_key(terminal.KEY_BACKSPACE, 0, terminal.KEY_PRESS) == false
+        assert app.buffers[0].doc.to_str() == "hello wor\nsecond line\n"
+
+        // Ctrl+Backspace removes previous word "wor".
+        assert app.handle_key(terminal.KEY_BACKSPACE, terminal.MOD_CTRL, terminal.KEY_PRESS) == false
+        assert app.buffers[0].doc.to_str() == "hello \nsecond line\n"
+
+        // Forward Delete at position 6 removes newline, joining lines.
+        app.buffers[0].set_caret(6, false)
+        assert app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS) == false
+        assert app.buffers[0].doc.to_str() == "hello second line\n"
+
+        // Ctrl+Delete removes next word "second".
+        assert app.handle_key(terminal.KEY_DELETE, terminal.MOD_CTRL, terminal.KEY_PRESS) == false
+        assert app.buffers[0].doc.to_str() == "hello line\n"
+
+        // Undo restores in one step per operation.
+        assert app.buffers[0].undo()
+        assert app.buffers[0].doc.to_str() == "hello second line\n"
+    }
+}
+
+test "backspace deletes full UTF-8 graphemes" {
+    let b = Buffer.new("u.txt", "aé🙂z")
+    // Byte offsets: a=0..1, é=1..3, 🙂=3..7, z=7..8. Put caret after 🙂 (7).
+    b.set_caret(7, false)
+    assert b.backspace()
+    assert b.doc.to_str() == "aéz"
+    assert b.backspace()
+    assert b.doc.to_str() == "az"
+    b.set_caret(0, false)
+    assert b.delete_forward()
+    assert b.doc.to_str() == "z"
+}
+
+test "sidebar shows dot-folders, symlinks to dirs, and icons render in sidebar and Trail" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-icons")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        std.sys.Fs.make_dir_all(std.path.join(root, ".config"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "realdir"))?
+        std.sys.Fs.write(std.path.join(std.path.join(root, "realdir"), "inner.py"), std.bytes.of_str("pass\n"))?
+        std.sys.Fs.write(std.path.join(root, "main.blood"), std.bytes.of_str("let x = 1\n"))?
+        std.sys.Fs.write(std.path.join(root, "readme.md"), std.bytes.of_str("# hi\n"))?
+
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        let has_config = false
+        let has_git = false
+        let real_idx: u64 = 0
+        let has_real = false
+        for i in 0..app.sidebar.rows.len() {
+            let r = app.sidebar.rows[i]
+            if r.name == ".config" && r.is_dir { has_config = true }
+            if r.name == ".git" { has_git = true }
+            if r.name == "realdir" && r.is_dir {
+                real_idx = i
+                has_real = true
+            }
+        }
+        assert has_config
+        assert !has_git
+        assert has_real
+
+        // Expand realdir -> inner.py appears.
+        app.sidebar.sel = real_idx
+        app.activate_sidebar_selection()
+        let found_inner = false
+        for i in 0..app.sidebar.rows.len() {
+            if app.sidebar.rows[i].name == "inner.py" { found_inner = true }
+        }
+        assert found_inner
+
+        // Icons are single-column and distinct per language and folder state.
+        assert std.text.str_width(file_icon_info("a.blood").0) == 1
+        assert std.text.str_width(file_icon_info("a.py").0) == 1
+        assert file_icon_info("a.blood").0 != file_icon_info("a.py").0
+        assert folder_icon(true) != folder_icon(false)
+        assert std.text.str_width(folder_icon(true)) == 1
+
+        // Paint sidebar and Trail Bar -> folder glyph and language glyphs appear.
+        app.open_path(std.path.join(root, "main.blood"))
+        app.cols = 120
+        app.rows = 30
+        app.prepare_frame()
+        let g = terminal.new_grid(120, 30)
+        paint(mut g, app)
+        let mut_has_icon = false
+        for r in 2..20 {
+            for c in 0..26 {
+                let t = terminal.cell_text(g, c, r)
+                if t == file_icon_info("main.blood").0 || t == folder_icon(false) || t == folder_icon(true) {
+                    mut_has_icon = true
+                }
+            }
+        }
+        assert mut_has_icon
+
+        let ex = editor_origin_x(app)
+        assert terminal.cell_text(g, ex + 9, 0) == file_icon_info("main.blood").0
+
+        // Clicking a Trail pill switches to that buffer using the same width helper.
+        app.open_path(std.path.join(root, "readme.md"))
+        assert app.buffers.len() == 2
+        assert app.active == 1
+        app.handle_mouse(terminal.MOUSE_PRESS, 0, (ex + 10).to_u32(), 0, 0)
+        assert app.active == 0
+    }
+}
+
+test "sidebar delete handles files, protects non-empty folders, and deletes empty folders on double press" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-sbdel")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let nonempty = std.path.join(root, "nonempty")
+        std.sys.Fs.make_dir_all(nonempty)?
+        std.sys.Fs.write(std.path.join(nonempty, "keep.txt"), std.bytes.of_str("x"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "emptydir"))?
+        std.sys.Fs.write(std.path.join(root, "kill.txt"), std.bytes.of_str("bye"))?
+
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        app.focus_sidebar()
+        app.sidebar.filter = "kill.txt"
+        app.sidebar.rebuild()
+        app.sidebar.sel = 0
+
+        // Backspace on empty filter? With filter set, Backspace edits filter, Delete triggers arm.
+        assert app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS) == false
+        assert app.side_delete_armed
+        assert std.sys.Fs.exists(std.path.join(root, "kill.txt"))?
+        assert app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS) == false
+        assert !app.side_delete_armed
+        assert !std.sys.Fs.exists(std.path.join(root, "kill.txt"))?
+
+        // Non-empty folder survives double Delete with a clear status.
+        app.sidebar.filter = "nonempty"
+        app.sidebar.rebuild()
+        app.sidebar.sel = 0
+        let _ = app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS)
+        let _ = app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS)
+        assert std.sys.Fs.exists(nonempty)?
+        assert app.status.contains("not empty")
+
+        // Empty folder is removed on double Delete.
+        app.sidebar.filter = "emptydir"
+        app.sidebar.rebuild()
+        app.sidebar.sel = 0
+        let _ = app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS)
+        let _ = app.handle_key(terminal.KEY_DELETE, 0, terminal.KEY_PRESS)
+        assert !std.sys.Fs.exists(std.path.join(root, "emptydir"))?
+    }
+}
+
+
+test "symbol input never inserts private-use glyphs and resolves shifted keys" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let app = App.new(".")
+        app.new_untitled()
+
+        for code in [57344u32, 57376u32, 57392u32, 57430u32, 63743u32] {
+            let _ = app.handle_key(code, 0, terminal.KEY_PRESS)
+            let _ = app.handle_key(code, terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        }
+        assert app.buffers[0].doc.to_str() == ""
+
+        for kc in [57399u32, 57408u32, 57409u32, 57413u32] {
+            let _ = app.handle_key(kc, 0, terminal.KEY_PRESS)
+        }
+        assert app.buffers[0].doc.to_str() == "09.+"
+
+        let _ = app.handle_key('3', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        let _ = app.handle_key(',', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        let _ = app.handle_key('.', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        let _ = app.handle_key(';', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        let _ = app.handle_key(39u32, terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        let expected = "09.+#<>:${std.text.from_scalar(34u32)}${std.text.from_scalar(34u32)}"
+        assert app.buffers[0].doc.to_str() == expected
+        assert app.buffers[0].caret == expected.len() - 1
+        let _ = app.handle_key(39u32, terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == expected
+        assert app.buffers[0].caret == expected.len()
+
+        app.buffers[0].select_all()
+        let _ = app.handle_key('a', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        let _ = app.handle_key('#', terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "A#"
+
+        app.buffers[0].select_all()
+        let _ = app.handle_key('§', 0, terminal.KEY_PRESS)
+        let _ = app.handle_key('€', 0, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "§€"
+
+        app.buffers[0].select_all()
+        let _ = app.handle_key('@', terminal.MOD_CTRL | terminal.MOD_ALT, terminal.KEY_PRESS)
+        let _ = app.handle_key('{', terminal.MOD_CTRL | terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "@{}"
+        assert app.buffers[0].caret == 2
+    }
+}

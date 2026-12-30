@@ -1,0 +1,12 @@
+{
+  "name": "My Custom Theme",
+  "base": "ember-darkroom",
+  "colors": {
+    "bg": "#141821",
+    "fg": "#E6EDF3",
+    "accent": "#7AA2F7",
+    "keyword": "#FF7B72",
+    "string": "#A5D6FF",
+    "comment": "#8B949E"
+  }
+}

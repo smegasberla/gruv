@@ -1,0 +1,76 @@
+namespace gruv
+
+/// Nerd Font icon for a folder (closed vs open).
+pub fn folder_icon(expanded: bool) -> str {
+    if expanded { "\u{f07c}" } else { "\u{f07b}" }
+}
+
+/// Language or file-type icon glyph plus its 24-bit RGB accent color.
+/// Only uses single-column Nerd Font glyphs present in JetBrainsMono Nerd Font.
+pub fn file_icon_info(name: str) -> (str, u32) {
+    let lower = ascii_lower_copy(name)
+    match (try std.path.file_name(lower)) {
+        .Ok(base) => {
+            if base == ".gitignore" || base == ".gitattributes" || base == ".gitmodules" || base == ".gitconfig" {
+                return ("\u{e702}", 0xFF6B45)
+            }
+            if base == "dockerfile" || base == ".dockerignore" {
+                return ("\u{f308}", 0x7CC5BE)
+            }
+            if base == "makefile" || base == "cmakelists.txt" {
+                return ("\u{e615}", 0xEDB55E)
+            }
+            if base == "readme" || base == "readme.md" {
+                return ("\u{e73e}", 0xEDE3D2)
+            }
+            if base == "package.json" || base == "package.lock" {
+                return ("\u{e60b}", 0xEDB55E)
+            }
+        },
+        .Err(_) => (),
+    }
+    let ext = match (try std.path.extension(lower)) {
+        .Ok(e) => ascii_lower_copy(e),
+        .Err(_) => "",
+    }
+    if ext == "blood" { return ("\u{f043}", 0xFF6B45) }
+    if ext == "py" || ext == "pyi" { return ("\u{e73c}", 0x6EA8D6) }
+    if ext == "js" || ext == "mjs" || ext == "cjs" { return ("\u{e60c}", 0xEDB55E) }
+    if ext == "jsx" { return ("\u{e7ba}", 0x7CC5BE) }
+    if ext == "ts" { return ("\u{e628}", 0x7CA6D6) }
+    if ext == "tsx" { return ("\u{e7ba}", 0x7CC5BE) }
+    if ext == "rs" { return ("\u{e7a8}", 0xE59B74) }
+    if ext == "go" { return ("\u{e626}", 0x7CC5BE) }
+    if ext == "c" || ext == "h" { return ("\u{e61e}", 0x7CA6D6) }
+    if ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" { return ("\u{e61d}", 0x7CA6D6) }
+    if ext == "zig" { return ("\u{e6a9}", 0xEDB55E) }
+    if ext == "java" { return ("\u{e738}", 0xE06C60) }
+    if ext == "kt" || ext == "kts" { return ("\u{e634}", 0xCEA0E8) }
+    if ext == "rb" { return ("\u{e21e}", 0xE06C60) }
+    if ext == "php" { return ("\u{e608}", 0xB8A9D9) }
+    if ext == "html" || ext == "htm" { return ("\u{e736}", 0xFF6B45) }
+    if ext == "css" { return ("\u{e749}", 0x7CA6D6) }
+    if ext == "scss" || ext == "sass" { return ("\u{e603}", 0xCEA0E8) }
+    if ext == "vue" { return ("\u{e8ac}", 0x9AD089) }
+    if ext == "json" || ext == "jsonc" { return ("\u{e60b}", 0xEDB55E) }
+    if ext == "toml" { return ("\u{e615}", 0xE3B88B) }
+    if ext == "yaml" || ext == "yml" { return ("\u{e6a8}", 0xCEA0E8) }
+    if ext == "md" || ext == "markdown" { return ("\u{e73e}", 0xEDE3D2) }
+    if ext == "sh" || ext == "bash" || ext == "zsh" || ext == "fish" { return ("\u{e795}", 0x9AD089) }
+    if ext == "sql" { return ("\u{e706}", 0xEDB55E) }
+    if ext == "lua" { return ("\u{e620}", 0x7CA6D6) }
+    if ext == "dart" { return ("\u{e798}", 0x7CC5BE) }
+    if ext == "swift" { return ("\u{e81f}", 0xFF8C6B) }
+    if ext == "hs" { return ("\u{e777}", 0xCEA0E8) }
+    if ext == "ex" || ext == "exs" { return ("\u{e62d}", 0xCEA0E8) }
+    if ext == "nix" { return ("\u{f313}", 0x7CC5BE) }
+    if ext == "lock" { return ("\u{f023}", 0xA89988) }
+    if ext == "txt" { return ("\u{f15c}", 0xA89988) }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "svg" || ext == "webp" || ext == "ico" {
+        return ("\u{f03e}", 0xCEA0E8)
+    }
+    if ext == "pdf" { return ("\u{f1c1}", 0xFF6B45) }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "bz2" { return ("\u{f1c6}", 0xEDB55E) }
+    if lang_icon_for_id(lang_id_for_path(lower)) is .Some((lic, lcol)) { return (lic, lcol) }
+    ("\u{f15b}", 0xA89988)
+}

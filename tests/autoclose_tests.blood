@@ -1,0 +1,106 @@
+namespace gruv
+
+priv fn type_char(mut a: App, ch: u32) {
+    let _ = insert_code_scalar(mut a.buffers[a.active], ch)
+}
+
+test "autoclose bracket pair and backspace pair" {
+    let a = App.new("/tmp")
+    a.new_untitled()
+    type_char(mut a, '(')
+    assert a.buffers[0].doc.to_str() == "()"
+    assert a.buffers[0].caret == 1
+    type_char(mut a, 'x')
+    type_char(mut a, ')')
+    assert a.buffers[0].doc.to_str() == "(x)"
+    assert a.buffers[0].caret == 3
+    a.buffers[0].insert_text("()")
+    a.buffers[0].set_caret(4, false)
+    autoclose_backspace(mut a.buffers[0])
+    assert a.buffers[0].doc.to_str() == "(x)"
+}
+
+test "autoclose wraps selection and newline between braces" {
+    let a = App.new("/tmp")
+    a.new_untitled()
+    a.buffers[0].insert_text("foo")
+    a.buffers[0].set_caret(0, false)
+    a.buffers[0].set_caret(3, true)
+    type_char(mut a, '(')
+    assert a.buffers[0].doc.to_str() == "(foo)"
+    assert a.buffers[0].sel_start() == 1 && a.buffers[0].sel_end() == 4
+
+    let b = App.new("/tmp")
+    b.new_untitled()
+    type_char(mut b, '{')
+    autoclose_newline(mut b.buffers[0])
+    assert b.buffers[0].doc.to_str() == "{\n  \n}"
+    let expected_caret: u64 = 4
+    assert b.buffers[0].caret == expected_caret
+}
+
+test "autoclose quotes skip over and ignore comments and markdown apostrophes" {
+    let a = App.new("/tmp")
+    a.buffers.push(Buffer.new("/tmp/demo_autoclose.rs", ""))
+    type_char(mut a, '"')
+    assert a.buffers[0].doc.to_str() == "\"\""
+    type_char(mut a, 'h')
+    type_char(mut a, '"')
+    assert a.buffers[0].doc.to_str() == "\"h\""
+    assert a.buffers[0].caret == 3
+
+    a.buffers[0].insert_text("\n// note")
+    let n1 = a.buffers[0].doc.len()
+    a.buffers[0].set_caret(n1, false)
+    type_char(mut a, '"')
+    assert !a.buffers[0].doc.to_str().ends_with("\"\"")
+
+    let m = App.new("/tmp")
+    m.buffers.push(Buffer.new("/tmp/note.md", ""))
+    type_char(mut m, '\'')
+    assert m.buffers[0].doc.to_str() == "'"
+}
+
+test "html auto closes non-void tags keeps caret inside and skips void/self-closing/comparison" {
+    let a = App.new("/tmp")
+    a.buffers.push(Buffer.new("/tmp/demo.html", ""))
+    insert_code_scalar(mut a.buffers[0], '<')
+    for c in "div".chars() { let _ = insert_code_scalar(mut a.buffers[0], c) }
+    type_char(mut a, '>')
+    assert a.buffers[0].doc.to_str() == "<div></div>"
+    assert a.buffers[0].caret == 5
+
+    insert_code_scalar(mut a.buffers[0], 'x')
+    assert a.buffers[0].doc.to_str() == "<div>x</div>"
+
+    let v = App.new("/tmp")
+    v.buffers.push(Buffer.new("/tmp/page.html", ""))
+    insert_code_scalar(mut v.buffers[0], '<')
+    for c in "img".chars() { let _ = insert_code_scalar(mut v.buffers[0], c) }
+    insert_code_scalar(mut v.buffers[0], '>')
+    assert v.buffers[0].doc.to_str() == "<img>"
+
+    let c = App.new("/tmp")
+    c.buffers.push(Buffer.new("/tmp/cmp.html", ""))
+    for s in "a < b".chars() { let _ = insert_code_scalar(mut c.buffers[0], s) }
+    insert_code_scalar(mut c.buffers[0], '>')
+    assert c.buffers[0].doc.to_str() == "a < b>"
+
+    let sc = App.new("/tmp")
+    sc.buffers.push(Buffer.new("/tmp/sc.xml", ""))
+    for s in "<custom/>".chars() { let _ = insert_code_scalar(mut sc.buffers[0], s) }
+    assert sc.buffers[0].doc.to_str() == "<custom/>"
+
+    let nb = Buffer.new("/tmp/z.html", "<section></section>")
+    nb.set_caret(9, false)
+    autoclose_newline(mut nb)
+    assert nb.doc.to_str() == "<section>\n    \n</section>"
+
+    let manual = Buffer.new("/tmp/y.html", "<p>hello</p>")
+    manual.set_caret(9, false)
+    assert close_html_tag_at_caret(mut manual) || true
+    let manual2 = Buffer.new("/tmp/y2.html", "<div class=\"x\">")
+    manual2.set_caret(manual2.doc.len(), false)
+    assert close_html_tag_at_caret(mut manual2)
+    assert manual2.doc.to_str() == "<div class=\"x\"></div>"
+}

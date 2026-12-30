@@ -1,0 +1,289 @@
+namespace gruv
+
+pub fn is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+pub fn word_start_before(b: Buffer, pos: u64) -> u64 {
+    let text = b.doc.to_str()
+    let n = text.len()
+    let p = std.num.min<u64>(pos, n)
+    let i = p
+    while i > 0 {
+        if !is_ident_byte(text.byte(i - 1)) { break }
+        i -= 1
+    }
+    i
+}
+
+pub fn current_word_prefix(b: Buffer) -> str {
+    let s = word_start_before(b, b.caret)
+    if s >= b.caret { return "" }
+    let text = b.doc.to_str()
+    let out = text[s..b.caret]
+    out.clone()
+}
+
+priv fn indent_spaces(n: u64) -> str {
+    let s = ""
+    let i: u64 = 0
+    while i < n {
+        s.push(" ")
+        i += 1
+    }
+    s
+}
+
+pub fn pair_closer(open: u32) -> u32 {
+    if open == '(' { return ')' }
+    if open == '[' { return ']' }
+    if open == '{' { return '}' }
+    if open == '"' || open == '\'' || open == '`' { return open }
+    0
+}
+
+pub fn lang_is_html(path: str) -> bool {
+    lex_cfg_for_lang_id(lang_id_for_path(path)).style == "markup" || lang_id_for_path(path) == "jsx" || lang_id_for_path(path) == "tsx"
+}
+
+priv fn hash_comments(path: str) -> bool {
+    let p = ascii_lower_copy(path)
+    p.ends_with(".py") || p.ends_with(".pyw") || p.ends_with(".sh") || p.ends_with(".bash") || p.ends_with(".rb") || p.ends_with(".yaml") || p.ends_with(".yml") || p.ends_with(".toml")
+}
+
+priv fn in_line_comment(b: Buffer) -> bool {
+    let li = b.line_of(b.caret)
+    let (ls, le) = b.line_bounds(li)
+    let text = b.doc.to_str()
+    let end = std.num.min<u64>(b.caret, text.len())
+    if b.lx_cfg.custom {
+        let spans: Vec<syntax.Span> = []
+        let st = if li < b.custom_states.len() { b.custom_states[li] } else { 0u64 }
+        let _ = lex_custom_line(b.lx_cfg, st, text[ls..le], mut spans)
+        for sp in spans {
+            if sp.tone == syntax.Tone.Comment && sp.start < end - ls && end - ls <= sp.end { return true }
+        }
+        return false
+    }
+    let lc = b.lx_cfg.line_cmt
+    let q: u8 = 0
+    let i = ls
+    while i < end {
+        let c = text.byte(i)
+        if q != 0 {
+            if c == '\\' { i += 2; continue }
+            if c == q { q = 0 }
+        } else {
+            if c == '"' || c == '\'' { q = c }
+            else if lc.len() > 0 && i + lc.len() <= end {
+                let hit = for k in 0..lc.len() {
+                    if text.byte(i + k) != lc.byte(k) { break false }
+                } else { true }
+                if hit { return true }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn can_close_next(b: Buffer) -> bool {
+    let text = b.doc.to_str()
+    if b.caret >= text.len() { return true }
+    let c = text.byte(b.caret)
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ')' || c == ']' || c == '}' || c == ',' || c == ';' || c == ':' || c == '.'
+}
+
+/// Types a scalar with bracket/quote pairing and HTML tag auto-close on `>`.
+pub fn insert_code_scalar(mut b: Buffer, ch: u32) -> bool {
+    let text = b.doc.to_str()
+    let next: u8 = if b.caret < text.len() { text.byte(b.caret) } else { 0 }
+
+    if !b.has_selection() && (ch == ')' || ch == ']' || ch == '}') && next == ch {
+        b.set_caret(b.caret + 1, false)
+        return true
+    }
+
+    if ch == '>' {
+        let ok = b.insert_text(">")
+        if ok && lang_is_html(b.path) {
+            let _ = close_html_tag_before_pos(mut b, b.caret - 1)
+        }
+        return ok
+    }
+
+    let closer = pair_closer(ch)
+    if closer == 0 { return b.insert_text(std.text.from_scalar(ch)) }
+
+    let is_quote = ch == '"' || ch == '\'' || ch == '`'
+    if is_quote && !b.has_selection() && next == ch {
+        b.set_caret(b.caret + 1, false)
+        return true
+    }
+    if is_quote {
+        if in_line_comment(b) { return b.insert_text(std.text.from_scalar(ch)) }
+        let p = ascii_lower_copy(b.path)
+        if ch == '\'' && (b.lx_cfg.style == "markdown" || p.ends_with(".txt") || b.lang_id == "lisp" || b.lang_id == "scheme" || b.lang_id == "clojure") {
+            return b.insert_text("'")
+        }
+    }
+
+    let open_len: u64 = 1
+    if b.has_selection() {
+        let s = b.sel_start()
+        let e = b.sel_end()
+        let inner = text[s..e]
+        let oc = std.text.from_scalar(ch)
+        let cc = std.text.from_scalar(closer)
+        let out = "${oc}${inner}${cc}"
+        if !b.replace_selection(out) { return false }
+        b.set_caret(s + open_len, false)
+        b.anchor = s + open_len
+        b.caret = s + open_len + inner.len()
+        return true
+    }
+    if !can_close_next(b) && !is_quote { return b.insert_text(std.text.from_scalar(ch)) }
+    if is_quote && !can_close_next(b) && next != ch && next != '\'' && next != ')' && next != ']' {
+        return b.insert_text(std.text.from_scalar(ch))
+    }
+    let start = b.caret
+    let oc = std.text.from_scalar(ch)
+    let cc = std.text.from_scalar(closer)
+    let pair = "${oc}${cc}"
+    if !b.replace_selection(pair) { return false }
+    b.set_caret(start + 1, false)
+    true
+}
+
+/// Backspace that deletes an empty pair (`(|)`, `""`, `[|]`) as a single edit.
+pub fn autoclose_backspace(mut b: Buffer) -> bool {
+    if !b.has_selection() {
+        let text = b.doc.to_str()
+        if b.caret >= 1 && b.caret < text.len() {
+            let prev = text.byte(b.caret - 1).to_u32()
+            let next = text.byte(b.caret).to_u32()
+            if pair_closer(prev) == next && pair_closer(prev) != 0 {
+                b.anchor = b.caret - 1
+                b.caret = b.caret + 1
+                return b.replace_selection("")
+            }
+        }
+    }
+    b.backspace()
+}
+
+/// Newline that expands `(|)`, `{|}` and `<div>|</div>` onto indented middle and closing lines.
+pub fn autoclose_newline(mut b: Buffer) -> bool {
+    if !b.has_selection() {
+        let text = b.doc.to_str()
+        if b.caret >= 1 && b.caret < text.len() {
+            let prev = text.byte(b.caret - 1)
+            let next = text.byte(b.caret)
+            let brace_pair = (prev == '{' && next == '}') || (prev == '[' && next == ']') || (prev == '(' && next == ')')
+            let tag_pair = prev == '>' && next == '<' && b.caret + 1 < text.len() && text.byte(b.caret + 1) == '/'
+            if brace_pair || tag_pair {
+                let li = b.line_of(b.caret)
+                let (ls, _) = b.line_bounds(li)
+                let lead = ""
+                let i = ls
+                while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') {
+                    lead.push(" ")
+                    i += 1
+                }
+                let ind_w = lead.len()
+                let inner_pad = indent_spaces(ind_w + b.indent)
+                let close_pad = indent_spaces(ind_w)
+                let first = "\n${inner_pad}"
+                let whole = "${first}\n${close_pad}"
+                let start = b.caret
+                if !b.replace_selection(whole) { return false }
+                b.set_caret(start + first.len(), false)
+                return true
+            }
+        }
+    }
+    b.insert_newline()
+}
+
+priv fn is_tag_name_byte(c: u8) -> bool {
+    is_ident_byte(c) || c == '-' || c == ':'
+}
+
+pub fn html_void_tag(name: str) -> bool {
+    let n = ascii_lower_copy(name)
+    n == "area" || n == "base" || n == "br" || n == "col" || n == "embed" || n == "hr" || n == "img" || n == "input" || n == "link" || n == "meta" || n == "param" || n == "source" || n == "track" || n == "wbr"
+}
+
+/// Inserts `</tag>` for the unclosed opening tag whose `>` is at byte offset `gt_pos`.
+/// Keeps the caret between `<tag>` and `</tag>` when it sat right after `>`.
+pub fn close_html_tag_before_pos(mut b: Buffer, gt_pos: u64) -> bool {
+    let text = b.doc.to_str()
+    let n = text.len()
+    if gt_pos >= n || text.byte(gt_pos) != '>' { return false }
+
+    // Reject self-closing tags such as `<br/>`.
+    let k = gt_pos
+    while k > 0 && (text.byte(k - 1) == ' ' || text.byte(k - 1) == '\t') { k -= 1 }
+    if k > 0 && text.byte(k - 1) == '/' { return false }
+
+    // Do not duplicate if a closing tag already follows.
+    if gt_pos + 1 < n && text.byte(gt_pos + 1) == '<' && gt_pos + 2 < n && text.byte(gt_pos + 2) == '/' {
+        return false
+    }
+
+    let lt = n
+    let sq = false
+    let dq = false
+    let i = gt_pos
+    while i > 0 {
+        let c = text.byte(i - 1)
+        if c == '"' && !sq { dq = !dq; i -= 1; continue }
+        if c == '\'' && !dq { sq = !sq; i -= 1; continue }
+        if !sq && !dq {
+            if c == '>' { return false }
+            if c == '<' { lt = i - 1; break }
+        }
+        if gt_pos - i > 4096 { return false }
+        i -= 1
+    }
+    if lt == n { return false }
+
+    // Tag name must start immediately after `<` with a letter (not `</`, `<!`, `<?`, or `a < b`).
+    if lt + 1 >= gt_pos { return false }
+    let first = text.byte(lt + 1)
+    if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) { return false }
+    let e = lt + 1
+    while e < gt_pos && is_tag_name_byte(text.byte(e)) { e += 1 }
+    if e <= lt + 1 { return false }
+    let name = text[lt + 1..e].clone()
+    if html_void_tag(name) { return false }
+
+    let closing = "</${name}>"
+    let orig = b.caret
+    b.anchor = gt_pos + 1
+    b.caret = gt_pos + 1
+    if !b.replace_selection(closing) { return false }
+    let after = if orig == gt_pos + 1 { orig } else if orig > gt_pos + 1 { orig + closing.len() } else { orig }
+    b.set_caret(after, false)
+    true
+}
+
+/// Explicit command: closes the opening tag immediately before the caret, or the last unclosed tag on the line.
+pub fn close_html_tag_at_caret(mut b: Buffer) -> bool {
+    b.sync_lines()
+    let text = b.doc.to_str()
+    let li = b.line_of(b.caret)
+    let (ls, _) = b.line_bounds(li)
+    let pos = b.caret
+    // If caret is before a `>` on the same tag, locate the nearest preceding `>` on this line.
+    if pos > ls && (pos < 1 || text.byte(pos - 1) != '>') {
+        let j = pos
+        while j > ls {
+            if text.byte(j - 1) == '>' { pos = j; break }
+            if text.byte(j - 1) == '\n' { break }
+            j -= 1
+        }
+    }
+    if pos == 0 || text.byte(pos - 1) != '>' { return false }
+    close_html_tag_before_pos(mut b, pos - 1)
+}

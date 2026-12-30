@@ -1,0 +1,15 @@
+Package {
+    name: "gruv"
+    version: "0.1.0"
+    entry: "gruv.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "syntax", source: .Blood },
+        Dep { name: "ui.doc", source: .Blood },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    grants: [
+        Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
+    ]
+}

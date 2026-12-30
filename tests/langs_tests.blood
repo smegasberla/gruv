@@ -1,0 +1,215 @@
+namespace gruv
+
+test "language registry has 80 unique built-in languages" {
+    let defs = all_lang_defs()
+    assert defs.len() == 80
+    let seen: Vec<str> = []
+    for d in defs {
+        assert !seen.contains(d.id)
+        seen.push(d.id.clone())
+    }
+}
+
+test "path detection maps extensions and special filenames to canonical language ids" {
+    assert lang_id_for_path("/proj/main.blood") == "blood"
+    assert lang_id_for_path("/proj/main.go") == "go"
+    assert lang_id_for_path("/proj/Main.java") == "java"
+    assert lang_id_for_path("/proj/Program.cs") == "csharp"
+    assert lang_id_for_path("/proj/build.zig") == "zig"
+    assert lang_id_for_path("/proj/flake.nix") == "nix"
+    assert lang_id_for_path("/proj/init.lua") == "lua"
+    assert lang_id_for_path("/proj/app.rb") == "ruby"
+    assert lang_id_for_path("/proj/index.php") == "php"
+    assert lang_id_for_path("/proj/Main.hs") == "haskell"
+    assert lang_id_for_path("/proj/lib.ex") == "elixir"
+    assert lang_id_for_path("/proj/core.clj") == "clojure"
+    assert lang_id_for_path("/proj/main.tf") == "terraform"
+    assert lang_id_for_path("/proj/api.proto") == "protobuf"
+    assert lang_id_for_path("/proj/schema.graphql") == "graphql"
+    assert lang_id_for_path("/proj/paper.tex") == "latex"
+    assert lang_id_for_path("/proj/doc.typ") == "typst"
+    assert lang_id_for_path("/proj/App.vue") == "vue"
+    assert lang_id_for_path("/proj/App.svelte") == "svelte"
+    assert lang_id_for_path("/proj/README.md") == "markdown"
+    assert lang_id_for_path("/proj/Dockerfile") == "docker"
+    assert lang_id_for_path("/proj/Makefile") == "make"
+    assert lang_id_for_path("/proj/CMakeLists.txt") == "cmake"
+    assert lang_id_for_path("/proj/.gitignore") == "gitignore"
+    assert lang_id_for_path("/proj/.env.local") == "dotenv"
+    assert lang_id_for_path("/proj/Cargo.toml") == "toml"
+    assert lang_id_for_path("/proj/package.json") == "json"
+    assert lang_id_for_path("/proj/unknown.xyz") == "generic"
+    // Legacy pkg/syntax extension tokens keep their language mapping.
+    assert lang_id_for_path("a.fish") == "shell"
+    assert lang_id_for_path("a.postgresql") == "sql"
+    assert lang_id_for_path("a.sqlite3") == "sql"
+    assert lang_id_for_path("a.objc") == "objc"
+    assert lang_id_for_path("a.udiff") == "diff"
+    // Bare extension hints used by legacy callers resolve too.
+    assert lang_id_for_path("py") == "python"
+    assert lang_id_for_path("cpp") == "cpp"
+}
+
+test "custom lexer highlights Go keywords, strings, numbers and comments" {
+    let b = Buffer.new("/tmp/main.go", "package main\nfunc add(a int) int { return a + 1 }\n// note\n")
+    b.ensure_checkpoints(b.line_count())
+    let spans: Vec<syntax.Span> = []
+    b.lex_line_spans(0, "package main", mut spans)
+    assert spans.len() >= 2
+    let found_kw = false
+    for sp in spans { if sp.tone == syntax.Tone.Keyword { found_kw = true } }
+    assert found_kw
+    spans.clear()
+    b.lex_line_spans(1, "func add(a int) int { return a + 1 }", mut spans)
+    let found_kw2 = false
+    let found_num = false
+    for sp in spans {
+        if sp.tone == syntax.Tone.Keyword { found_kw2 = true }
+        if sp.tone == syntax.Tone.Number { found_num = true }
+    }
+    assert found_kw2
+    assert found_num
+    spans.clear()
+    b.lex_line_spans(2, "// note", mut spans)
+    assert spans.len() >= 1
+    assert spans[0].tone == syntax.Tone.Comment
+}
+
+test "custom lexer carries nested block comments and multiline strings across lines" {
+    // Haskell nested block comments.
+    let hs = Buffer.new("/tmp/A.hs", "{- outer {- inner -} still -}\nx = 1\n")
+    hs.ensure_checkpoints(hs.line_count())
+    let spans: Vec<syntax.Span> = []
+    hs.lex_line_spans(0, "{- outer {- inner -} still -}", mut spans)
+    assert spans.len() >= 1
+    assert spans[0].tone == syntax.Tone.Comment
+    // OCaml nested (* *) comments.
+    let ml = Buffer.new("/tmp/a.ml", "(* a (* b *) c *)\nlet x = 1\n")
+    ml.ensure_checkpoints(ml.line_count())
+    spans.clear()
+    ml.lex_line_spans(0, "(* a (* b *) c *)", mut spans)
+    assert spans.len() >= 1
+    assert spans[0].tone == syntax.Tone.Comment
+    // Python triple-quoted string spanning lines (native grammar).
+    let py = Buffer.new("/tmp/a.py", "\"\"\"doc\nstill doc\n\"\"\"\nx = 1\n")
+    py.ensure_checkpoints(py.line_count())
+    spans.clear()
+    py.lex_line_spans(0, "\"\"\"doc", mut spans)
+    let has_str = false
+    for sp in spans { if sp.tone == syntax.Tone.StringLit { has_str = true } }
+    assert has_str
+}
+
+test "markup, CSS and Markdown custom lexers produce expected tones" {
+    let html = Buffer.new("/tmp/a.html", "<div class=\"hero\">Hi</div>\n")
+    html.ensure_checkpoints(html.line_count())
+    let spans: Vec<syntax.Span> = []
+    html.lex_line_spans(0, "<div class=\"hero\">Hi</div>", mut spans)
+    let has_tag = false
+    let has_attr = false
+    for sp in spans {
+        if sp.tone == syntax.Tone.Keyword { has_tag = true }
+        if sp.tone == syntax.Tone.Property { has_attr = true }
+    }
+    assert has_tag
+    assert has_attr
+    let css = Buffer.new("/tmp/a.css", ".card { color: #ff6b45; margin: 8px; }\n")
+    css.ensure_checkpoints(css.line_count())
+    spans.clear()
+    css.lex_line_spans(0, ".card { color: #ff6b45; margin: 8px; }", mut spans)
+    let has_prop = false
+    let has_num = false
+    for sp in spans {
+        if sp.tone == syntax.Tone.Property { has_prop = true }
+        if sp.tone == syntax.Tone.Number { has_num = true }
+    }
+    assert has_prop
+    assert has_num
+    let md = Buffer.new("/tmp/README.md", "# Title\n\n- item **bold** `code` [link](https://x)\n")
+    md.ensure_checkpoints(md.line_count())
+    spans.clear()
+    md.lex_line_spans(0, "# Title", mut spans)
+    let has_head = false
+    for sp in spans { if sp.tone == syntax.Tone.Keyword { has_head = true } }
+    assert has_head
+    spans.clear()
+    md.lex_line_spans(2, "- item **bold** `code` [link](https://x)", mut spans)
+    let has_str = false
+    for sp in spans { if sp.tone == syntax.Tone.StringLit { has_str = true } }
+    assert has_str
+}
+
+test "comment markers and block-comment toggling follow the language registry" {
+    assert Buffer.new("/tmp/a.lua", "").lx_cfg.line_cmt == "--"
+    assert Buffer.new("/tmp/A.hs", "").lx_cfg.line_cmt == "--"
+    assert Buffer.new("/tmp/a.clj", "").lx_cfg.line_cmt == ";"
+    assert Buffer.new("/tmp/a.erl", "").lx_cfg.line_cmt == "%"
+    assert Buffer.new("/tmp/a.tex", "").lx_cfg.line_cmt == "%"
+    assert Buffer.new("/tmp/a.rb", "").lx_cfg.line_cmt == "#"
+    assert Buffer.new("/tmp/a.go", "").lx_cfg.line_cmt == "//"
+
+    // Line-comment toggle works for languages with a custom line marker.
+    let lua = Buffer.new("/tmp/a.lua", "local x = 1\nreturn x\n")
+    lua.set_caret(0, false)
+    lua.toggle_lang_comments()
+    assert lua.doc.to_str() == "--local x = 1\nreturn x\n"
+    lua.toggle_lang_comments()
+    assert lua.doc.to_str() == "local x = 1\nreturn x\n"
+
+    // Block-comment-only language (OCaml) wraps and unwraps selected lines.
+    let ml = Buffer.new("/tmp/a.ml", "let x = 1\nlet y = 2\n")
+    ml.set_caret(0, false)
+    ml.toggle_lang_comments()
+    assert ml.doc.to_str() == "(* let x = 1 *)\nlet y = 2\n"
+    ml.toggle_lang_comments()
+    assert ml.doc.to_str() == "let x = 1\nlet y = 2\n"
+}
+
+test "icons cover new languages and HTML-like detection follows markup style" {
+    assert lang_icon_for_id("go") is .Some((_, _))
+    assert lang_icon_for_id("java") is .Some((_, _))
+    assert lang_icon_for_id("haskell") is .Some((_, _))
+    assert lang_icon_for_id("zig") is .Some((_, _))
+    let go_i = file_icon_info("main.go")
+    let hs_i = file_icon_info("Main.hs")
+    assert go_i.0.len() > 0
+    assert hs_i.0.len() > 0
+    assert go_i.0 != hs_i.0
+    assert lang_is_html("a.html")
+    assert lang_is_html("a.xml")
+    assert lang_is_html("App.vue")
+    assert lang_is_html("App.svelte")
+    assert !lang_is_html("main.go")
+}
+
+test "LSP specs cover newly mapped languages" {
+    assert lsp_spec_for_path("main.go").program == "gopls"
+    assert lsp_spec_for_path("main.zig").program == "zls"
+    assert lsp_spec_for_path("init.lua").program == "lua-language-server"
+    assert lsp_spec_for_path("flake.nix").program == "nil"
+    assert lsp_spec_for_path("Program.cs").program == "csharp-ls"
+    assert lsp_spec_for_path("Main.hs").program == "haskell-language-server-wrapper"
+    assert lsp_spec_for_path("a.ml").program == "ocamllsp"
+    assert lsp_spec_for_path("a.rb").program == "ruby-lsp"
+    assert lsp_spec_for_path("a.tex").program == "texlab"
+    assert lsp_spec_for_path("a.typ").program == "tinymist"
+    assert lsp_spec_for_path("a.tf").program == "terraform-ls"
+    assert lsp_spec_for_path("a.toml").program == "taplo"
+    assert lsp_spec_for_path("Dockerfile").program == "docker-langserver"
+    assert lsp_spec_for_path("a.tsx").language_id == "typescriptreact"
+    assert lsp_spec_for_path("a.jsx").language_id == "javascriptreact"
+    assert lsp_spec_for_path("a.tsx").key == "tsserver"
+    assert lsp_spec_for_path("a.go").key == "go"
+}
+
+test "completion keywords include language-specific vocabulary for new languages" {
+    let go_kw = keywords_for_lang("go")
+    assert go_kw.contains("package")
+    assert go_kw.contains("func")
+    let zig_kw = keywords_for_lang("zig")
+    assert zig_kw.contains("const")
+    let rb_kw = keywords_for_lang("ruby")
+    assert rb_kw.contains("def")
+    let clj_kw = keywords_for_lang("clojure")
+    assert clj_kw.contains("defn")
+}

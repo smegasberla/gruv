@@ -1,0 +1,580 @@
+namespace gruv
+
+priv fn is_wchar(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// Word span around or just before `pos` (returns `(pos, pos)` when not touching a word).
+pub fn word_span_at(text: str, pos: u64) -> (u64, u64) {
+    let tb: [u8] = text
+    let n = tb.len()
+    if n == 0 { return (0, 0) }
+    let p = std.num.min<u64>(pos, n - 1)
+    if !is_wchar(tb[p]) {
+        if p > 0 && is_wchar(tb[p - 1]) {
+            p -= 1
+        } else {
+            // Skip forward whitespace up to 64 bytes so Alt+W on spaces still grabs a word.
+            let q = p
+            let hops: u64 = 0
+            while q < n && hops < 64 && !is_wchar(tb[q]) && (tb[q] == ' ' || tb[q] == '\t') {
+                q += 1
+                hops += 1
+            }
+            if q < n && is_wchar(tb[q]) {
+                p = q
+            } else {
+                return (pos, pos)
+            }
+        }
+    }
+    let s = p
+    while s > 0 {
+        let pb = ui.doc.boundary(text, s - 1, .Before)
+        if !is_wchar(text.byte(pb)) { break }
+        s = pb
+    }
+    let e = p
+    while e < n {
+        let nb = ui.doc.boundary(text, e + 1, .After)
+        let hi = if nb > n { n } else { nb }
+        if !is_wchar(text.byte(e)) { break }
+        e = hi
+    }
+    (s, e)
+}
+
+priv fn leading_indent_cols(text: str, ls: u64, le: u64) -> u64 {
+    let w: u64 = 0
+    let i = ls
+    while i < le {
+        let c = text.byte(i)
+        if c == ' ' {
+            w += 1
+            i += 1
+        } else if c == '\t' {
+            w = (w / 4 + 1) * 4
+            i += 1
+        } else {
+            break
+        }
+    }
+    w
+}
+
+priv fn line_is_blank(text: str, ls: u64, le: u64) -> bool {
+    leading_indent_cols(text, ls, le) == le - ls
+}
+
+/// Collects enclosing (open+1, close) interiors containing `pos`, innermost first.
+priv fn enclosing_bracket_pairs(text: str, pos: u64, hash_comments: bool) -> Vec<(u64, u64)> {
+    let tb: [u8] = text
+    let opens: Vec<u64> = []
+    let open_ch: Vec<u8> = []
+    let pairs: Vec<(u64, u64)> = []
+    let in_quote: u8 = 0u8
+    let escaped = false
+    let in_line_comment = false
+    let i: u64 = 0
+    while i < tb.len() {
+        let c = tb[i]
+        if in_line_comment {
+            if c == '\n' { in_line_comment = false }
+            i += 1
+            continue
+        }
+        if in_quote != 0 {
+            if escaped {
+                escaped = false
+            } else if c == '\\' {
+                escaped = true
+            } else if c == in_quote {
+                in_quote = 0u8
+            }
+            i += 1
+            continue
+        }
+        if c == '/' && i + 1 < tb.len() && tb[i + 1] == '/' {
+            in_line_comment = true
+            i += 2
+            continue
+        }
+        if hash_comments && c == '#' {
+            in_line_comment = true
+            i += 1
+            continue
+        }
+        if c == '"' || c == '\'' {
+            in_quote = c
+            i += 1
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' {
+            open_ch.push(c)
+            opens.push(i)
+        } else if c == ')' || c == ']' || c == '}' {
+            let want: u8 = if c == ')' { '(' } else if c == ']' { '[' } else { '{' }
+            if open_ch.len() > 0 && open_ch[open_ch.len() - 1] == want {
+                let _ = open_ch.pop() catch { std.NotFound { .. } => 0u8 }
+                let o = opens.pop() catch { std.NotFound { .. } => 0 }
+                if o < pos && pos <= i {
+                    pairs.push((o + 1, i))
+                }
+            }
+        }
+        i += 1
+    }
+    pairs
+}
+
+priv fn strictly_contains(cs: u64, ce: u64, s: u64, e: u64) -> bool {
+    cs <= s && ce >= e && (cs < s || ce > e)
+}
+
+priv fn push_cand(mut out: Vec<(u64, u64, str)>, cs: u64, ce: u64, label: str, s: u64, e: u64, has_sel: bool) {
+    if ce <= cs { return }
+    if has_sel && !strictly_contains(cs, ce, s, e) { return }
+    if out.len() > 0 {
+        let last = out[out.len() - 1]
+        if last.0 == cs && last.1 == ce { return }
+    }
+    out.push((cs, ce, label.clone()))
+}
+
+/// Next structural target strictly larger than the current selection (or word around caret
+/// when there is no selection), plus a human label for the Ribbon.
+pub fn next_widen_target(b: Buffer) -> (u64, u64, str) {
+    let text = b.doc.text()
+    let n = text.len()
+    if n == 0 { return (0, 0, "empty") }
+    let s = b.sel_start()
+    let e = b.sel_end()
+    let has_sel = s != e
+    let pos = if has_sel { s } else { b.caret }
+    let anchor_pos = if pos < n { pos } else { n - 1 }
+
+    let cands: Vec<(u64, u64, str)> = []
+    let (ws, we) = word_span_at(text, anchor_pos)
+    push_cand(mut cands, ws, we, "word", s, e, has_sel)
+
+    let li = b.line_of(anchor_pos)
+    let (ls, le) = b.line_bounds(li)
+    push_cand(mut cands, ls, le, "line", s, e, has_sel)
+
+    let hash_c = b.lang_hint == "python" || b.lang_hint == "toml" || b.lang_hint == "yaml"
+    let pairs = enclosing_bracket_pairs(text, anchor_pos, hash_c)
+    // Sort interiors by width ascending (stack close order is already inner-first, sort guards siblings).
+    let sorted = pairs
+    let i: u64 = 1
+    while i < sorted.len() {
+        let key = sorted[i]
+        let j: i64 = i.to_i64() - 1
+        while j >= 0 && (sorted[j.to_u64()].1 - sorted[j.to_u64()].0) > (key.1 - key.0) {
+            sorted[j.to_u64() + 1] = sorted[j.to_u64()]
+            j -= 1
+        }
+        sorted[j.to_u64() + 1] = key
+        i += 1
+    }
+    for pr in sorted {
+        push_cand(mut cands, pr.0, pr.1, "brackets inner", s, e, has_sel)
+        push_cand(mut cands, pr.0 - 1, pr.1 + 1, "brackets outer", s, e, has_sel)
+    }
+
+    let full_line_end = if li + 1 < b.line_starts.len() { b.line_starts[li + 1] } else { n }
+    push_cand(mut cands, ls, full_line_end, "line + newline", s, e, has_sel)
+
+    // Indentation block around caret line.
+    let ci = leading_indent_cols(text, ls, le)
+    if ci > 0 {
+        let top_l = li
+        let k = li
+        while k > 0 {
+            k -= 1
+            let (kls, kle) = b.line_bounds(k)
+            if !line_is_blank(text, kls, kle) && leading_indent_cols(text, kls, kle) < ci {
+                top_l = k + 1
+                break
+            }
+            if !line_is_blank(text, kls, kle) { top_l = k }
+        }
+        let bot_l = li
+        let m = li + 1
+        let nlines = b.line_starts.len()
+        while m < nlines {
+            let (mls, mle) = b.line_bounds(m)
+            if !line_is_blank(text, mls, mle) && leading_indent_cols(text, mls, mle) < ci {
+                break
+            }
+            bot_l = m
+            m += 1
+        }
+        let (bs, _) = b.line_bounds(top_l)
+        let be = if bot_l + 1 < nlines { b.line_starts[bot_l + 1] } else { n }
+        push_cand(mut cands, bs, be, "indent block", s, e, has_sel)
+    }
+
+    push_cand(mut cands, 0, n, "buffer", s, e, has_sel)
+
+    for c in cands {
+        return (c.0, c.1, c.2.clone())
+    }
+    if s == 0 && e == n { return (0, n, "buffer") }
+    (0, n, "buffer")
+}
+
+pub fn Buffer.widen_selection(mut b: Buffer) -> str {
+    let (ns, ne, label) = next_widen_target(b)
+    b.sel_stack.push(b.anchor)
+    b.sel_stack.push(b.caret)
+    b.anchor = ns
+    b.caret = ne
+    b.keep_goal = false
+    b.ensure_visible(80, 24)
+    label
+}
+
+pub fn Buffer.shrink_selection(mut b: Buffer) -> bool {
+    let len = b.sel_stack.len()
+    if len < 2 { return false }
+    let e = b.sel_stack.pop() catch { std.NotFound { .. } => b.caret }
+    let s = b.sel_stack.pop() catch { std.NotFound { .. } => b.caret }
+    b.anchor = s
+    b.caret = e
+    b.keep_goal = false
+    true
+}
+
+/// Applies one atomic document splice and selects the given result span.
+pub fn Buffer.replace_span(mut b: Buffer, s: u64, e: u64, ins: str, sel_s: u64, sel_e: u64) -> bool {
+    b.sync_lines()
+    let before_line = b.line_of(s)
+    let sel = ui.doc.Selection { anchor: s, caret: e }
+    match b.doc.apply(b.doc.rev(), ui.doc.Edit.Replace { selection: sel, text: ins.clone() }) {
+        .Some(_) => {
+            b.dirty_from = before_line
+            b.anchor = sel_s
+            b.caret = sel_e
+            b.sel_stack.clear()
+            b.sync_lines()
+            b.keep_goal = false
+            true
+        },
+        .None => false,
+    }
+}
+
+/// (start_byte, end_byte_exclusive) of lines touched by the current selection/caret.
+pub fn Buffer.touched_lines(b: Buffer) -> (u64, u64, u64, u64) {
+    let s = b.sel_start()
+    let e = b.sel_end()
+    let l1 = b.line_of(s)
+    let l2 = b.line_of(e)
+    let (l2s, _) = b.line_bounds(l2)
+    if b.has_selection() && e == l2s && l2 > l1 {
+        l2 -= 1
+    }
+    let (start_b, _) = b.line_bounds(l1)
+    let end_b = if l2 + 1 < b.line_starts.len() { b.line_starts[l2 + 1] } else { b.doc.len() }
+    (start_b, end_b, l1, l2 + 1)
+}
+
+/// Full line including its trailing newline for the given line index.
+priv fn line_with_nl(b: Buffer, li: u64) -> (u64, u64) {
+    let (ls, _) = b.line_bounds(li)
+    let end_b = if li + 1 < b.line_starts.len() { b.line_starts[li + 1] } else { b.doc.len() }
+    (ls, end_b)
+}
+
+/// Text copied for Ctrl+C / Alt+Y: current selection, or whole current line when empty.
+pub fn Buffer.clipboard_source(b: Buffer) -> (str, bool) {
+    let text = b.doc.text()
+    if b.has_selection() {
+        return (text[b.sel_start()..b.sel_end()].clone(), false)
+    }
+    let li = b.line_of(b.caret)
+    let (ls, end_b) = line_with_nl(b, li)
+    (text[ls..end_b].clone(), true)
+}
+
+pub fn Buffer.cut_clipboard(mut b: Buffer) -> str {
+    b.sync_lines()
+    let src = b.clipboard_source().0
+    if b.has_selection() {
+        let s = b.sel_start()
+        let e = b.sel_end()
+        b.replace_span(s, e, "", s, s)
+    } else {
+        let li = b.line_of(b.caret)
+        let (ls, end_b) = line_with_nl(b, li)
+        b.replace_span(ls, end_b, "", ls, ls)
+    }
+    src
+}
+
+/// VS Code-style Ctrl+D: duplicates selection in place, or the whole line below.
+pub fn Buffer.duplicate_selection_or_line(mut b: Buffer) -> bool {
+    b.sync_lines()
+    let text = b.doc.text()
+    if b.has_selection() {
+        let s = b.sel_start()
+        let e = b.sel_end()
+        let piece = text[s..e].clone()
+        let plen = piece.len()
+        return b.replace_span(e, e, piece, s + plen, e + plen)
+    }
+    let li = b.line_of(b.caret)
+    let (ls, end_b) = line_with_nl(b, li)
+    let line_txt = text[ls..end_b].clone()
+    let col_off = b.caret - ls
+    // Insert line again below (ensuring newline between copies).
+    let has_nl = end_b > ls && text.byte(end_b - 1) == '\n'
+    let ins = if has_nl { line_txt.clone() } else { "${line_txt}\n" }
+    b.replace_span(end_b, end_b, ins, end_b + col_off, end_b + col_off)
+    true
+}
+
+/// Toggles line comments (or block comments for languages without line comments).
+pub fn Buffer.toggle_lang_comments(mut b: Buffer) {
+    let lc = b.lx_cfg.line_cmt
+    if lc.len() > 0 { let _ = b.toggle_comment_lines(lc); return }
+    let bo = b.lx_cfg.block_open
+    let bc = b.lx_cfg.block_close
+    if bo.len() == 0 || bc.len() == 0 { let _ = b.toggle_comment_lines("//"); return }
+    let text = b.doc.text()
+    let a_off = if b.caret < b.anchor { b.caret } else { b.anchor }
+    let z_off = if b.caret > b.anchor { b.caret } else { b.anchor }
+    let l1 = b.line_of(a_off)
+    let l2_tmp = if b.sel_start() != b.sel_end() && z_off > 0 { b.line_of(z_off - 1) } else { l1 }
+    let l2 = if l2_tmp < l1 { l1 } else { l2_tmp }
+    let (s1, _) = b.line_bounds(l1)
+    let (_, e2) = b.line_bounds(l2)
+    let seg = text[s1..e2].clone()
+    let lines = seg.split("\n")
+    let raw_lines: Vec<str> = []
+    for ln in lines { raw_lines.push(ln.clone()) }
+    let n = raw_lines.len()
+    let all_com = n > 0
+    for k in 0..n {
+        let trimmed = lc_trim_ws(raw_lines[k])
+        if trimmed.len() > 0 && !(trimmed.starts_with(bo) && trimmed.ends_with(bc)) { all_com = false }
+    }
+    let res_lines: Vec<str> = []
+    for i in 0..n {
+        let ln = raw_lines[i]
+        if all_com {
+            let t = lc_trim_ws(ln)
+            let raw_inner: str = if t.len() >= bo.len() + bc.len() { t[bo.len()..t.len() - bc.len()].clone() } else { "" }
+            let inner1: str = if raw_inner.starts_with(" ") { raw_inner[1..raw_inner.len()].clone() } else { raw_inner }
+            let inner2: str = if inner1.len() > 0 && inner1.ends_with(" ") { inner1[0..inner1.len() - 1].clone() } else { inner1 }
+            res_lines.push("${ln[0..ln.len() - t.len()]}${inner2}")
+        } else {
+            let ind = lc_leading_ws(ln)
+            let rest = ln[ind..ln.len()]
+            if rest.len() == 0 { res_lines.push(ln.clone()) } else { res_lines.push("${ln[0..ind]}${bo} ${rest} ${bc}") }
+        }
+    }
+    let joined = ""
+    for j in 0..res_lines.len() {
+        if j > 0 { joined = "${joined}\n" }
+        joined = "${joined}${res_lines[j]}"
+    }
+    let _ = b.replace_span(s1, e2, joined, s1 + joined.len(), s1 + joined.len())
+}
+
+fn lc_leading_ws(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() {
+        let c = line.byte(n)
+        if c != 32u8 && c != 9u8 { break }
+        n += 1
+    }
+    n
+}
+
+fn lc_trim_ws(text: str) -> str {
+    let a: u64 = 0
+    while a < text.len() && (text.byte(a) == 32u8 || text.byte(a) == 9u8) { a += 1 }
+    let z = text.len()
+    while z > a && (text.byte(z - 1) == 32u8 || text.byte(z - 1) == 9u8) { z -= 1 }
+    text[a..z]
+}
+
+pub fn Buffer.toggle_comment_lines(mut b: Buffer, marker: str) -> bool {
+    b.sync_lines()
+    let text = b.doc.text()
+    let (start_b, end_b, l1, l2ex) = b.touched_lines()
+    let ml = marker.len()
+    let all_commented = true
+    let li = l1
+    while li < l2ex {
+        let (ls, le) = b.line_bounds(li)
+        if !line_is_blank(text, ls, le) {
+            let ind = leading_indent_cols(text, ls, le)
+            if !(ls + ind + ml <= le && text[ls + ind..ls + ind + ml] == marker) {
+                all_commented = false
+            }
+        }
+        li += 1
+    }
+    let out = ""
+    let total_len: u64 = 0
+    let first_line_delta: i64 = 0
+    let k = l1
+    while k < l2ex {
+        let (ls, le) = b.line_bounds(k)
+        let raw_end = if k + 1 < b.line_starts.len() { b.line_starts[k + 1] } else { b.doc.len() }
+        let ind = leading_indent_cols(text, ls, le)
+        if all_commented {
+            if ls + ind + ml <= le && text[ls + ind..ls + ind + ml] == marker {
+                out.push(text[ls..ls + ind])
+                total_len += ind
+                out.push(text[ls + ind + ml..raw_end])
+                total_len += raw_end - (ls + ind + ml)
+                if k == l1 { first_line_delta = -(ml.to_i64()) }
+            } else {
+                out.push(text[ls..raw_end])
+                total_len += raw_end - ls
+            }
+        } else {
+            out.push(text[ls..ls + ind])
+            out.push(marker)
+            out.push(text[ls + ind..raw_end])
+            total_len += raw_end - ls + ml
+            if k == l1 { first_line_delta = ml.to_i64() }
+        }
+        k += 1
+    }
+    let (orig_ls, orig_le) = b.line_bounds(l1)
+    let orig_ind = leading_indent_cols(text, orig_ls, orig_le)
+    let new_sel_start = start_b + std.num.min<u64>(orig_ind, if orig_ind.to_i64() + first_line_delta < 0 { 0 } else { (orig_ind.to_i64() + first_line_delta).to_u64() })
+    let sel_e = if total_len > 0 && out.byte(total_len - 1) == '\n' { start_b + total_len - 1 } else { start_b + total_len }
+    b.replace_span(start_b, end_b, out, new_sel_start, sel_e)
+    true
+}
+
+pub fn Buffer.indent_lines(mut b: Buffer, outdent: bool) -> bool {
+    b.sync_lines()
+    let text = b.doc.text()
+    let (start_b, end_b, l1, l2ex) = b.touched_lines()
+    let width = b.indent
+    let out = ""
+    let delta_first: i64 = 0
+    let k = l1
+    while k < l2ex {
+        let (ls, le) = b.line_bounds(k)
+        let raw_end = if k + 1 < b.line_starts.len() { b.line_starts[k + 1] } else { b.doc.len() }
+        if !outdent {
+            out.push(spaces_run(width))
+            if k == l1 { delta_first = width.to_i64() }
+            out.push(text[ls..raw_end])
+        } else {
+            let removed = leading_indent_cols_bytes(text, ls, le, width)
+            if k == l1 { delta_first = -(removed.to_i64()) }
+            out.push(text[ls + removed..raw_end])
+        }
+        k += 1
+    }
+    let (_, orig_le) = b.line_bounds(l1)
+    let orig_ind = leading_indent_cols(text, start_b, orig_le)
+    let base: i64 = orig_ind.to_i64() + delta_first
+    let ns = start_b + (if base < 0 { 0 } else { base.to_u64() })
+    let out_len = out.len()
+    b.replace_span(start_b, end_b, out, ns, start_b + out_len)
+    true
+}
+
+priv fn spaces_run(n: u64) -> str {
+    let s = ""
+    let i: u64 = 0
+    while i < n {
+        s.push(" ")
+        i += 1
+    }
+    s
+}
+
+priv fn leading_indent_cols_bytes(text: str, ls: u64, le: u64, max_cols: u64) -> u64 {
+    let cols: u64 = 0
+    let i = ls
+    while i < le && cols < max_cols {
+        let c = text.byte(i)
+        if c == ' ' {
+            cols += 1
+            i += 1
+        } else if c == '\t' {
+            i += 1
+            break
+        } else {
+            break
+        }
+    }
+    i - ls
+}
+
+pub fn Buffer.move_lines_up_down(mut b: Buffer, down: bool) -> bool {
+    b.sync_lines()
+    let text = b.doc.text()
+    let (start_b, end_b, l1, l2ex) = b.touched_lines()
+    let nlines = b.line_starts.len()
+    let piece = text[start_b..end_b].clone()
+    if !down {
+        if l1 == 0 { return false }
+        let prev_li = l1 - 1
+        let (p_ls, p_end) = line_with_nl(b, prev_li)
+        let prev_txt = text[p_ls..p_end].clone()
+        b.anchor = start_b
+        b.caret = start_b
+        let joined = "${piece}${prev_txt}"
+        return b.replace_span(p_ls, end_b, joined, p_ls, p_ls + piece.len())
+    }
+    if l2ex >= nlines { return false }
+    let (n_ls, n_end) = line_with_nl(b, l2ex)
+    let next_txt = text[n_ls..n_end].clone()
+    let joined = "${next_txt}${piece}"
+    b.replace_span(start_b, n_end, joined, start_b + next_txt.len(), start_b + next_txt.len() + piece.len())
+    true
+}
+
+/// Replaces whole identifier occurrences (`[A-Za-z0-9_]+`) in one undoable splice.
+/// Returns number of replacements made (0 leaves the document untouched).
+pub fn Buffer.rename_identifier_in_file(mut b: Buffer, old_name: str, new_name: str) -> u64 {
+    if old_name.is_empty() || new_name.is_empty() || old_name == new_name { return 0 }
+    if !valid_identifier(new_name) { return 0 }
+    let text = b.doc.text()
+    let tb: [u8] = text
+    let out = ""
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < tb.len() {
+        if is_wchar(tb[i]) {
+            let start = i
+            while i < tb.len() && is_wchar(tb[i]) { i += 1 }
+            if text[start..i] == old_name {
+                out.push(new_name)
+                count += 1
+            } else {
+                out.push(text[start..i])
+            }
+        } else {
+            let nb = ui.doc.boundary(text, i + 1, .After)
+            let hi = if nb > tb.len() { tb.len() } else { nb }
+            out.push(text[i..hi])
+            i = hi
+        }
+    }
+    if count == 0 { return 0 }
+    b.replace_span(0, b.doc.len(), out, 0, 0)
+    count
+}
+
+pub fn valid_identifier(s: str) -> bool {
+    let tb: [u8] = s
+    if tb.len() == 0 { return false }
+    let c0 = tb[0]
+    if !(c0 == '_' || (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) { return false }
+    for c in tb {
+        if !is_wchar(c) { return false }
+    }
+    true
+}

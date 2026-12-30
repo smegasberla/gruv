@@ -1,0 +1,273 @@
+namespace gruv
+
+/// Canonical description of one built-in language supported by Gruv.
+/// Every language gets icons, local IntelliSense keywords, comment-toggle markers,
+/// smart auto-close context, indentation defaults, and syntax highlighting (either
+/// via pkg/syntax's dedicated grammars or Gruv's built-in multi-family lexer).
+pub struct LangDef {
+    pub id: str
+    pub exts: str
+    pub files: str
+    pub syn: str
+    pub style: str
+    pub indent: u64
+    pub line_cmt: str
+    pub block_open: str
+    pub block_close: str
+    pub squote: bool
+    pub triple: bool
+    pub bquote: bool
+    pub nest_block: bool
+    pub lua_long: bool
+    pub dollar_char: bool
+    pub char_short: bool
+    pub icon: str
+    pub color: u32
+    pub kw: str
+    pub types: str
+    pub consts: str
+}
+
+pub struct LexCfg {
+    pub id: str
+    pub custom: bool
+    pub style: str
+    pub line_cmt: str
+    pub block_open: str
+    pub block_close: str
+    pub squote: bool
+    pub triple: bool
+    pub bquote: bool
+    pub nest_block: bool
+    pub lua_long: bool
+    pub dollar_char: bool
+    pub char_short: bool
+    pub kw: str
+    pub types: str
+    pub consts: str
+}
+
+fn ld(id: str, exts: str, files: str, indent: u64, syn: str, style: str, lc: str, color: u32, bo: str, bc: str, fl: u32, icon: str, kws: (str, str, str)) -> LangDef {
+    let (kw, ty, cs) = kws
+    LangDef {
+        id: id.clone(), exts: exts.clone(), files: files.clone(), syn: syn.clone(), style: style.clone(), indent,
+        line_cmt: lc.clone(), block_open: bo.clone(), block_close: bc.clone(),
+        squote: fl & 1 != 0, triple: fl & 2 != 0, bquote: fl & 4 != 0, nest_block: fl & 8 != 0,
+        lua_long: fl & 16 != 0, dollar_char: fl & 32 != 0, char_short: fl & 64 != 0,
+        icon: icon.clone(), color, kw: kw.clone(), types: ty.clone(), consts: cs.clone(),
+    }
+}
+
+pub fn all_lang_defs() -> Vec<LangDef> {
+    [
+    ld("blood", "blood", "", 2u64, "blood", "code", "//", 0xFF6B45u32, "/*", "*/", 1, "\u{f043}", ("fn let struct enum match if else for while loop return break continue pub priv namespace impl trait test needs fails provide true false move defer errdefer linear self Self mut const", "u8 u16 u32 u64 i8 i16 i32 i64 usize f32 f64 bool str Bytes Vec Option Result Map Set", "true false")),
+    ld("rust", "rs rust", "", 4u64, "rust", "code", "//", 0xE59B74u32, "/*", "*/", 9, "\u{e7a8}", ("fn let mut pub struct enum impl trait match if else for while loop return break continue use mod crate self Self super const static ref move async await dyn where type unsafe extern union", "u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 bool char str String Vec Option Some Result Ok Err Box Rc Arc HashMap HashSet", "true false Some None Ok Err")),
+    ld("python", "py pyi pyw py3 python python3", "sconstruct", 4u64, "python", "code", "#", 0x6EA8D6u32, "", "", 3, "\u{e73c}", ("def return import from as class if elif else for while in not and or is try except finally with lambda pass yield async await raise assert break continue global nonlocal del match case", "str int float dict list set tuple bytes bool object NoneType Optional Any", "None True False")),
+    ld("typescript", "ts mts cts typescript", "", 4u64, "ts", "code", "//", 0x7CA6D6u32, "/*", "*/", 5, "\u{e628}", ("function const let var return if else for of in while do switch case break continue class extends new import export from default async await yield try catch finally throw typeof instanceof interface type implements declare namespace abstract readonly public private protected keyof infer satisfies", "string number boolean any unknown never void object symbol bigint Array Promise Record Partial Readonly Map Set", "true false null undefined NaN")),
+    ld("tsx", "tsx", "", 4u64, "tsx", "code", "//", 0x7CC5BEu32, "/*", "*/", 5, "\u{e7ba}", ("function const let var return if else for of in while class extends new import export from default async await interface type React JSX Fragment", "string number boolean any ReactNode FC JSX", "true false null undefined")),
+    ld("javascript", "js mjs cjs javascript", ".eslintrc .babelrc", 4u64, "js", "code", "//", 0xEDB55Eu32, "/*", "*/", 5, "\u{e60c}", ("function const let var return if else for of in while do switch case break continue class extends new import export from default async await yield try catch finally throw typeof instanceof delete void with debugger", "Array Object String Number Boolean Promise Map Set WeakMap JSON Math Date RegExp Error console", "true false null undefined NaN Infinity")),
+    ld("jsx", "jsx", "", 4u64, "jsx", "code", "//", 0x7CC5BEu32, "/*", "*/", 5, "\u{e7ba}", ("function const let var return if else for of in while class extends new import export from default async await React useState useEffect Fragment", "string number boolean Array Object", "true false null undefined")),
+    ld("c", "c h", "", 4u64, "c", "code", "//", 0x7CA6D6u32, "/*", "*/", 1, "\u{e61e}", ("int char void float double long short unsigned signed const static struct union enum return if else for while do switch case default break continue sizeof typedef extern inline goto register volatile restrict auto _Bool", "size_t ssize_t uint8_t uint16_t uint32_t uint64_t int8_t int16_t int32_t int64_t intptr_t uintptr_t ptrdiff_t FILE bool", "NULL true false")),
+    ld("cpp", "cpp cc cxx c++ hpp hh hxx h++ ipp", "", 4u64, "cpp", "code", "//", 0x7CA6D6u32, "/*", "*/", 5, "\u{e61d}", ("int char void float double long short unsigned signed const static struct class enum union return if else for while do switch case default break continue namespace template typename public private protected virtual override final friend auto decltype constexpr consteval constinit noexcept mutable explicit operator this new delete using try catch throw", "bool wchar_t char16_t char32_t size_t std string vector map unordered_map pair tuple shared_ptr unique_ptr optional variant", "nullptr true false NULL")),
+    ld("objc", "m mm objc obj-c objective-c objectivec", "", 4u64, "objc", "code", "//", 0xE59B74u32, "/*", "*/", 1, "\u{e61e}", ("int char void float double long short unsigned signed const static struct return if else for while do switch case break continue sizeof typedef extern inline interface implementation end property synthesize class protocol selector", "id NSObject NSString NSArray NSDictionary BOOL NSInteger CGFloat", "YES NO nil NULL true false")),
+    ld("swift", "swift", "", 4u64, "swift", "code", "//", 0xFF8C6Bu32, "/*", "*/", 5, "\u{e81f}", ("func let var return if else guard for in while repeat switch case default break continue class struct enum protocol extension import public private internal fileprivate open static final override init deinit self super where as is try throw throws catch defer async await", "Int String Bool Double Float Array Dictionary Set Optional Any Void", "true false nil")),
+    ld("kotlin", "kt kts kotlin", "", 4u64, "kt", "code", "//", 0xCEA0E8u32, "/*", "*/", 7, "\u{e634}", ("fun val var return if else when for in while do break continue class object interface data sealed open abstract private public internal protected companion override import package as is typealias init constructor by lazy lateinit suspend inline crossinline reified tailrec operator infix external", "Int Long Short Byte Float Double Boolean Char String Unit Any Array List MutableList Map MutableMap Set", "true false null")),
+    ld("shell", "sh bash zsh ksh fish console shell", ".bashrc .zshrc .bash_profile .profile", 4u64, "sh", "code", "#", 0x9AD089u32, "", "", 0, "\u{e795}", ("if then else elif fi for in do done while until case esac function select time coproc declare local readonly export typeset unset shift source alias unalias set trap eval exec exit return break continue", "PATH HOME PWD USER SHELL", "true false")),
+    ld("json", "json jsonc json5", "package.json tsconfig.json", 4u64, "json", "code", "//", 0xEDB55Eu32, "/*", "*/", 0, "\u{e60b}", ("", "", "true false null")),
+    ld("sql", "sql mysql pgsql sqlite sqlite3 plsql tsql postgres postgresql", "", 4u64, "sql", "code", "--", 0xEDB55Eu32, "/*", "*/", 1, "\u{e706}", ("SELECT FROM WHERE AND OR NOT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE DROP ALTER ADD COLUMN PRIMARY KEY FOREIGN REFERENCES INDEX VIEW TRIGGER JOIN INNER LEFT RIGHT FULL OUTER ON GROUP BY ORDER ASC DESC LIMIT OFFSET HAVING DISTINCT AS BEGIN COMMIT ROLLBACK TRANSACTION CONSTRAINT DEFAULT UNIQUE CHECK IF EXISTS UNION ALL WITH RECURSIVE RETURNING CASE WHEN THEN ELSE END", "INT INTEGER VARCHAR TEXT BOOLEAN DATE TIMESTAMP NUMERIC DECIMAL FLOAT DOUBLE JSON JSONB UUID BIGINT SMALLINT", "NULL TRUE FALSE")),
+    ld("yaml", "yaml yml", ".yamllint", 4u64, "yaml", "code", "#", 0xCEA0E8u32, "", "", 0, "\u{e6a8}", ("", "", "true false yes no on off null")),
+    ld("toml", "toml", "cargo.lock poetry.lock pipfile", 4u64, "toml", "code", "#", 0xE3B88Bu32, "", "", 0, "\u{e615}", ("", "", "true false")),
+    ld("diff", "diff patch udiff", "", 4u64, "diff", "code", "#", 0x9AD089u32, "", "", 0, "\u{e702}", ("", "", "")),
+    ld("html", "html htm xhtml", "", 4u64, "", "markup", "<!--", 0xFF6B45u32, "<!--", "-->", 0, "\u{e736}", ("div span p a ul ol li h1 h2 h3 h4 h5 h6 header footer nav main section article aside button input form label select option textarea img script style link meta body html head title table thead tbody tr td th template slot", "", "")),
+    ld("xml", "xml xsd xsl xslt svg plist rss atom", "", 4u64, "", "markup", "<!--", 0x9AD089u32, "<!--", "-->", 0, "\u{e619}", ("", "", "")),
+    ld("vue", "vue", "", 4u64, "", "markup", "<!--", 0x9AD089u32, "<!--", "-->", 0, "\u{e8dc}", ("template script style setup div span section v-if v-for v-else v-model", "", "")),
+    ld("svelte", "svelte", "", 4u64, "", "markup", "<!--", 0xFF8C6Bu32, "<!--", "-->", 0, "\u{e697}", ("script style div span if each await then catch slot", "", "")),
+    ld("astro", "astro", "", 4u64, "", "markup", "<!--", 0xFF8C6Bu32, "<!--", "-->", 0, "\u{e735}", ("div span section frontmatter", "", "")),
+    ld("markdown", "md markdown", "readme", 4u64, "", "markdown", "", 0xEDE3D2u32, "", "", 0, "\u{e73e}", ("", "", "")),
+    ld("css", "css", "", 4u64, "", "css", "/*", 0x7CA6D6u32, "/*", "*/", 0, "\u{e749}", ("display position flex grid block inline inline-block none absolute relative fixed sticky static color background background-color margin padding border border-radius width height min-width max-width font-family font-size font-weight line-height text-align align-items justify-content flex-direction gap opacity overflow z-index top left right bottom transform transition box-shadow content", "", "auto inherit initial unset solid dashed none transparent currentcolor")),
+    ld("scss", "scss sass less styl", "", 4u64, "", "css", "//", 0xCEA0E8u32, "/*", "*/", 0, "\u{e603}", ("mixin include extend function if else for each while return import use forward at-root content display position color background margin padding", "", "true false auto inherit")),
+    ld("go", "go", "go.mod go.sum", 4u64, "", "code", "//", 0x7CC5BEu32, "/*", "*/", 5, "\u{e626}", ("package import func type struct interface map chan go defer return if else for range switch case default fallthrough break continue var const select goto", "string int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 byte rune float32 float64 bool error any", "true false nil iota")),
+    ld("zig", "zig zon", "build.zig.zon", 4u64, "", "code", "//", 0xEDB55Eu32, "", "", 1, "\u{e6a9}", ("const var fn return if else for while do break continue switch struct enum union error try catch orelse defer errdefer pub export extern inline noinline comptime usingnamespace unreachable async await suspend resume suspend0 suspend1 suspend2 nosuspend noreturn threadlocal allowzero volatile addrspace linksection callconv align packed test", "u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f16 f32 f64 f80 f128 bool type anytype anyerror void noreturn comptime_int comptime_float", "true false null undefined")),
+    ld("java", "java", "", 4u64, "", "code", "//", 0xE06C60u32, "/*", "*/", 1, "\u{e738}", ("public private protected class interface enum record extends implements package import static final abstract void return if else for while do switch case default break continue new this super try catch finally throw throws synchronized volatile transient native strictfp assert instanceof default permits sealed non-sealed var yield", "int long short byte char boolean float double String Integer Long Boolean Double Float Object List Map Set Optional Stream Void", "true false null")),
+    ld("csharp", "cs csx", "", 4u64, "", "code", "//", 0xB8A9D9u32, "/*", "*/", 5, "\u{e7b2}", ("public private protected internal class struct interface enum record namespace using return if else for foreach in while do switch case default break continue new this base static readonly const void int string bool var async await async Task try catch finally throw get set init value override virtual abstract sealed partial delegate event lock is as typeof sizeof default operator implicit explicit unchecked checked params where yield add remove", "string int long short byte char bool float double decimal object void Task List Dictionary IEnumerable Action Func Nullable Guid DateTime", "true false null")),
+    ld("fsharp", "fs fsx fsi", "", 4u64, "", "code", "//", 0x7CA6D6u32, "(*", "*)", 72, "\u{e7a7}", ("let mutable rec and type module namespace open fun function match with when if then elif else for in while do yield return member member inline static abstract interface override private public internal of new inherit val this as begin end try finally use lazy do! yield! return!", "int int64 float float32 string bool char unit option list array seq Map Set ref", "true false None Some null")),
+    ld("scala", "scala sc", "", 4u64, "", "code", "//", 0xE06C60u32, "/*", "*/", 3, "\u{e737}", ("def val var lazy val object class trait extends with override implicit private protected final sealed abstract case match if else for yield while do try catch finally throw new this super return import package given using extension enum export opaque", "Int Long Short Byte Float Double Boolean Char String Unit Any AnyRef AnyVal Nothing List Seq Vector Map Set Option Array Future Either", "true false null None Some Nil")),
+    ld("dart", "dart", "pubspec.lock", 4u64, "", "code", "//", 0x7CC5BEu32, "/*", "*/", 3, "\u{e798}", ("import library export part of class extends implements with abstract final const var dynamic static void return if else for in while do switch case default break continue new this super try catch finally throw on rethrow is as async await yield sync get set factory operator external required late covariant extension enum mixin typedef show hide deferred hide", "int double num String bool List Map Set Iterable Future Stream void Never Object Symbol Runes", "true false null")),
+    ld("d", "d", "", 4u64, "", "code", "//", 0xE06C60u32, "/*", "*/", 1, "\u{e61e}", ("module import public private protected package class struct union interface template mixin enum alias typedef const immutable static if else for foreach while do switch case default break continue return function delegate delegate auto ref scope in out body unittest version debug", "int uint long ulong short ushort byte ubyte char wchar dchar float double real bool string size_t", "true false null")),
+    ld("nim", "nim nims", "", 4u64, "", "code", "#", 0xEDB55Eu32, "#[", "]#", 72, "\u{e677}", ("proc func method iterator template macro let var const discard return if elif else case of for in while continue break block defer try except finally raise yield when converter from import include export as addr ptr ref type distinct object enum tuple concept mixin bind static", "int int8 int16 int32 int64 uint float float32 float64 bool char string seq array set Table Option", "true false nil")),
+    ld("odin", "odin", "", 4u64, "", "code", "//", 0x7CC5BEu32, "/*", "*/", 5, "\u{e61d}", ("package import proc return if else for in when switch case do break continue defer struct enum union distinct bit_set map foreign export foreign import using inline no_inline context where poly", "int uint i8 i16 i32 i64 i128 u8 u16 u32 u64 f32 f64 bool rune string cstring b32 b64", "true false nil")),
+    ld("crystal", "cr", "", 4u64, "", "code", "#", 0xE59B74u32, "", "", 5, "\u{e7ac}", ("def end class module struct enum include extend require return if elsif else unless then case when in for while until break next yield begin rescue ensure raise do self super private protected abstract override alias lib fun union type getter setter property record macro", "Int32 Int64 Float64 String Bool Array Hash Nil Symbol Char Bytes", "true false nil")),
+    ld("vlang", "vsh", "", 4u64, "", "code", "//", 0x7CA6D6u32, "/*", "*/", 1, "\u{e6ac}", ("module import fn pub mut return if else for in match struct enum interface type const unsafe defer go spawn lock rlock shared select goto asm break continue as is", "int i8 i16 i64 u8 u16 u32 u64 f32 f64 bool string rune byte char map", "true false none")),
+    ld("pascal", "pas pp dpr dpk lpr", "", 4u64, "", "code", "//", 0x7CA6D6u32, "{", "}", 1, "\u{f15b}", ("program unit interface implementation uses begin end procedure function constructor destructor class object record property const var type procedure function if then else for to downto do while repeat until case of with try except finally raise exit continue break inherited virtual override public private protected published", "Integer Int64 Cardinal Byte Word Boolean Char String Real Double Single Pointer PChar", "True False nil true false")),
+    ld("fortran", "f90 f95 f03 f08 f for ftn", "", 4u64, "", "code", "!", 0xE59B74u32, "", "", 0, "\u{f15b}", ("program end module subroutine function use implicit none integer real character logical complex dimension allocatable intent in out inout pure elemental recursive result contains type class interface operator assignment procedure module procedure bind c", "integer real character logical complex kind len", ".true. .false. true false")),
+    ld("ada", "adb ads", "", 4u64, "", "code", "--", 0xE59B74u32, "", "", 1, "\u{f15b}", ("package body procedure function return if then elsif else for loop while end in out not and or xor mod rem with use type record private limited new range of null exception when others raise constant rename generic entry task accept select protected", "Integer Natural Positive Float Character Boolean String Duration", "True False null true false")),
+    ld("asm", "asm s", "", 4u64, "", "code", ";", 0xE59B74u32, "", "", 1, "\u{f2db}", ("section segment global extern global-bits db dw dd dq times resb resw resd equ org bits cpu use16 use32 use64 mov push pop add sub mul div xor and or cmp jne je jz jnz jmp jz jle jge call ret retf int syscall lea test nop loop", "rax rbx rcx rdx rsi rdi rbp rsp eax ebx r0 r1 sp pc lr", "byte word dword qword")),
+    ld("verilog", "sv svh v", "", 4u64, "", "code", "//", 0x9AD089u32, "/*", "*/", 1, "\u{e61e}", ("module endmodule input output inout wire reg logic bit byte int integer parameter localparam assign always always_ff always_comb posedge negedge begin end if else case endcase default function endfunction task endtask generate endgenerate for while initial typedef struct packed enum logic", "wire reg logic bit integer", "1'b0 1'b1 1'bx")),
+    ld("solidity", "sol", "", 4u64, "", "code", "//", 0xEDE3D2u32, "/*", "*/", 1, "\u{e8a6}", ("pragma solidity contract library interface struct enum function modifier constructor event emit return returns if else for while do break continue mapping address payable public private internal external view pure payable constant immutable memory storage calldata virtual override is import using require assert revert", "uint uint8 uint16 uint32 uint64 uint128 uint256 int int256 bytes bytes32 address bool string", "true false")),
+    ld("haskell", "hs lhs", "stack.yaml", 4u64, "", "code", "--", 0xCEA0E8u32, "{-", "-}", 72, "\u{e777}", ("module where import qualified as hiding data type newtype class instance deriving if then else case of let in where do infix infixl infixr forall foreign export ccall", "Int Integer Float Double Bool Char String Maybe Either IO Rational Word", "True False Nothing Just Left Right")),
+    ld("elm", "elm", "elm.json", 4u64, "", "code", "--", 0x7CC5BEu32, "{-", "-}", 72, "\u{e7ce}", ("module exposing import as type alias port infix infixl infixr if then else case of let in where", "Int Float String Char Bool List Maybe Result Cmd Sub Html Never", "True False Nothing Just")),
+    ld("ocaml", "ml mli", "", 4u64, "", "code", "", 0xFF6B45u32, "(*", "*)", 72, "\u{e67a}", ("let rec and in open module include functor struct sig val type of constraint mutable private virtual method object inherit new class external begin end function fun match with when if then else try for while do done to downto assert lazy exception effect perform", "int float string char bool unit list array option ref bytes exn", "true false None Some Ok Error")),
+    ld("reasonml", "re rei", "", 4u64, "", "code", "//", 0xE06C60u32, "/*", "*/", 1, "\u{e687}", ("let rec and type module open include fun function match with when if else switch try catch raise exception external begin end", "int float string bool unit list array option ref", "true false None Some")),
+    ld("rescript", "res resi", "bsconfig.json rescript.json", 4u64, "", "code", "//", 0xE06C60u32, "/*", "*/", 5, "\u{e688}", ("let rec type module open include external external let fun function switch if else while for try catch raise exception import from export default as async await await promise", "string int float bool unit list array option promise", "true false None Some")),
+    ld("elixir", "ex exs", "mix.exs mix.lock", 4u64, "", "code", "#", 0xCEA0E8u32, "", "", 5, "\u{e62d}", ("defmodule def defmacrop defmacro defp defstruct defprotocol defimpl defdelegate defguard defguardp use import alias require if unless else end case cond when fn do after receive try rescue catch after for with in and or not in when is_atom is_binary is_list is_map is_tuple is_integer is_float true false nil", "Atom String Integer Float List Tuple Map Keyword", "true false nil")),
+    ld("erlang", "erl hrl", "rebar.config", 4u64, "", "code", "%", 0xE06C60u32, "", "", 32, "\u{e7b1}", ("module export import include include_lib define behaviour behavior record ifdef ifndef else endif end fun case of if when receive after try catch rescue orelse andalso orelse not and or xor bnot band bor bxor bsl bsr", "atom integer float tuple list pid ref port binary map function string", "true false undefined")),
+    ld("clojure", "clj cljs cljc edn", "deps.edn bb.edn", 4u64, "", "code", ";", 0x9AD089u32, "#|", "|#", 0, "\u{e768}", ("def defn defn- defmacro defmulti defmethod defprotocol defrecord deftype deftype defstruct defonce ns in-ns require use refer import if if-not if-let when when-let when-not cond condp case do let letfn loop recur fn defmethod quote var set! new throw try catch finally doseq for while binding with-redefs time", "nil? some? true? false? string? number? integer? keyword? symbol? vector? map? list? sequential? coll? fn?", "true false nil")),
+    ld("lisp", "lisp lsp cl asd", "", 4u64, "", "code", ";", 0xCEA0E8u32, "#|", "|#", 0, "\u{e6b0}", ("defun defmacro defvar defparameter defconstant defstruct defclass defmethod defgeneric lambda let let* flet labels progn prog1 prog2 if when unless cond case ecase typecase loop do dolist dotimes block return return-from catch throw unwind-protect handler-case handle-bind ignore-errors multiple-value-bind setq setf quote quasiquote in-package defpackage eval-when", "integer float string symbol cons list t nil boolean", "t nil")),
+    ld("scheme", "scm ss sld", "", 4u64, "", "code", ";", 0xCEA0E8u32, "#|", "|#", 0, "\u{e6b0}", ("define lambda let let* letrec letrec* if cond else case and or begin set! quote quasiquote unquote unquote-splicing define-syntax syntax-rules let-syntax letrec-syntax do for-each map display newline", "integer? number? string? symbol? list? pair? boolean? procedure?", "#t #f")),
+    ld("racket", "rkt rktl", "info.rkt", 4u64, "", "code", ";", 0xE06C60u32, "#|", "|#", 0, "\u{e6b0}", ("define define-syntax lambda let let* letrec if cond else case when unless begin set! quote provide require module struct match for for/list for/vector define/contract contract-out", "exact-nonnegative-integer? string? symbol? boolean? list?", "#true #false #t #f")),
+    ld("purescript", "purs", "spago.yaml", 4u64, "", "code", "--", 0xE59B74u32, "{-", "-}", 72, "\u{e875}", ("module where import as hiding data type newtype class instance deriving derive if then else case of let in do ado forall infix infixl infixr kind foreign import role nominal representational phantom", "Int Number String Char Boolean Unit Maybe Array", "True False Nothing Just")),
+    ld("ruby", "rb rake ru gemspec", "gemfile rakefile vagrantfile brewfile", 4u64, "", "code", "#", 0xE06C60u32, "=begin", "=end", 5, "\u{e21e}", ("def end class module defself self return if elsif else unless then case when in for while until break next redo retry yield begin rescue ensure raise do require require_relative include extend prepend attr_reader attr_writer attr_accessor private protected public super alias undef defined?", "String Integer Float Array Hash Symbol NilClass TrueClass FalseClass Proc Range Regexp", "true false nil")),
+    ld("php", "php php3 php4 php5 phtml", "", 4u64, "", "code", "//", 0xB8A9D9u32, "/*", "*/", 1, "\u{e608}", ("function return if else elseif for foreach as while do switch case default break continue class interface trait enum extends implements namespace use public private protected static final abstract const new this parent self try catch finally throw require require_once include include_once echo print match fn yield from global isset empty unset array list declare strict_types", "int float string bool array object mixed void null never iterable callable", "true false null TRUE FALSE NULL")),
+    ld("perl", "pl pm t ps1m", "", 4u64, "", "code", "#", 0xCEA0E8u32, "=pod", "=cut", 5, "\u{e769}", ("sub use no package my our local state require return if elsif else unless for foreach while until given when default do last next redo die warn print say chomp chop push pop shift unshift splice grep map sort keys values each exists delete undef defined ref bless confess croak carp", "SCALAR ARRAY HASH CODE REF GLOB Regexp", "undef")),
+    ld("lua", "lua luau", ".luacheckrc", 4u64, "", "code", "--", 0x7CA6D6u32, "--[[", "]]", 17, "\u{e620}", ("local function end if then elseif else for in do while repeat until return break continue goto and or not in self", "nil boolean number string table function userdata thread", "true false nil")),
+    ld("r", "r", ".rprofile .renviron", 4u64, "", "code", "#", 0x7CA6D6u32, "", "", 1, "\u{e68a}", ("if else for while repeat function return break next in library require source sink print cat paste paste0 c seq rep length nrow ncol dim names rownames colnames class inherits is.na is.null na.omit data.frame list matrix vector as.numeric as.character as.integer str summary head tail subset with within", "numeric integer character logical complex factor data.frame matrix array list function NULL", "TRUE FALSE NULL T F NA NaN Inf NA_integer_ NA_real_ NA_character_")),
+    ld("julia", "jl", "", 4u64, "", "code", "#", 0xCEA0E8u32, "#=", "=#", 8, "\u{e624}", ("function macro return local global const let if elseif else end for while break continue do try catch finally throw error begin quote struct mutable abstract primitive type union unionall where module baremodule import using export importall public private in isa as of", "Int Int8 Int16 Int32 Int64 UInt Float32 Float64 Bool Char String Symbol Vector Matrix Array Dict Set Tuple Any Nothing Union", "true false nothing missing")),
+    ld("tcl", "tcl tk itcl", "", 4u64, "", "code", "#", 0xE59B74u32, "", "", 5, "\u{f120}", ("proc set puts expr if then elseif else for foreach while switch case default return break continue incr append lappend lindex llength lrange list array string regexp regsub namespace upvar uplevel variable global info interp eval subst package require source", "", "true false on off yes no")),
+    ld("gdscript", "gd tscn tres", "project.godot", 4u64, "", "code", "#", 0x7CA6D6u32, "", "", 1, "\u{e65f}", ("extends class_name func var const signal export onready static preload yield assert super pass return if elif else for while match break continue in and or not is as void enum class tool setget master puppet remotesync mastersync puppetsync", "int float String bool Vector2 Vector3 Color Node Node2D Node3D Array Dictionary Transform3D", "true false null PI TAU INF NAN")),
+    ld("raku", "raku rakumod pm6 pl6", "", 4u64, "", "code", "#", 0xCEA0E8u32, "#`(", ")`", 0, "\u{e769}", ("sub method class role module unit grammar token rule regex rule use need require module export is export rw default our my state constant enum subset package", "Int Str Bool Num Rat Complex Array Hash Any Nil Mu List Range", "True False True")),
+    ld("vhdl", "vhd vhdl", "", 4u64, "", "code", "--", 0x7CA6D6u32, "", "", 1, "\u{e61e}", ("library use entity architecture of is begin end component port map signal variable constant type subtype record procedure function process wait until for loop while if then elsif else case when others generic attribute with select when", "std_logic std_logic_vector std_ulogic bit integer natural positive boolean string", "'0' '1' 'Z' 'X'")),
+    ld("nix", "nix", "flake.lock", 4u64, "", "code", "#", 0x7CC5BEu32, "/*", "*/", 1, "\u{f313}", ("let in with rec inherit or if then else assert import throw abort builtins", "", "true false null")),
+    ld("terraform", "tf tfvars hcl", "terraform.tfstate", 4u64, "", "code", "#", 0xCEA0E8u32, "/*", "*/", 3, "\u{e8bd}", ("resource data variable output provider module terraform locals backend required_providers for_each count dynamic lifecycle depends_on provisioner connection source version region ami instance_type", "string number bool list map object set tuple any", "true false null")),
+    ld("docker", "", "dockerfile", 4u64, "", "code", "#", 0x7CC5BEu32, "", "", 0, "\u{f308}", ("FROM RUN CMD LABEL MAINTAINER EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL AS", "", "")),
+    ld("make", "mk makefile mak", "makefile gnumakefile", 4u64, "", "code", "#", 0xE3B88Bu32, "", "", 0, "\u{e673}", ("include -include ifeq ifneq ifdef ifndef else endif define endef override export unexport", "", "")),
+    ld("cmake", "cmake", "cmakelists.txt", 4u64, "", "code", "#", 0x7CC5BEu32, "[[", "]]", 0, "\u{e794}", ("cmake_minimum_required project add_executable add_library target_link_libraries target_include_directories include_directories link_directories add_subdirectory find_package option set unset message if elseif else endif foreach endforeach while endwhile function endfunction macro endmacro return install enable_testing add_test configure_file", "", "")),
+    ld("ini", "ini cfg properties conf editorconfig gitconfig", ".editorconfig .gitconfig .npmrc .ini", 4u64, "", "code", "#", 0xA89988u32, "", "", 0, "\u{f0a1}", ("", "", "true false yes no on off")),
+    ld("dotenv", "env", ".env .env.example .env.local", 4u64, "", "code", "#", 0xEDB55Eu32, "", "", 1, "\u{e615}", ("", "", "")),
+    ld("gitignore", "", ".gitignore .gitattributes .gitmodules", 4u64, "", "code", "#", 0xFF6B45u32, "", "", 0, "\u{e702}", ("", "", "")),
+    ld("protobuf", "proto", "", 4u64, "", "code", "//", 0x7CA6D6u32, "/*", "*/", 1, "\u{e60b}", ("syntax package import option message enum service rpc returns stream repeated optional required oneof map reserved extensions to max weak option public syntax", "double float int32 int64 uint32 uint64 sint32 sint64 fixed32 fixed64 sfixed32 sfixed64 bool string bytes", "true false")),
+    ld("graphql", "graphql gql", ".graphqlrc", 4u64, "", "code", "#", 0xCEA0E8u32, "", "", 0, "\u{e662}", ("query mutation subscription fragment on type interface union enum scalar input schema directive repeatable extend implements", "String Int Float Boolean ID", "true false null")),
+    ld("prisma", "prisma", "schema.prisma", 4u64, "", "code", "//", 0x7CC5BEu32, "", "", 0, "\u{e684}", ("model enum datasource generator type view schema previewFeatures provider url env relation id unique default map updatedAt", "String Int BigInt Float Decimal Boolean DateTime Json Bytes Unsupported", "")),
+    ld("latex", "tex ltx sty cls bib", "", 4u64, "", "code", "%", 0x7CC5BEu32, "", "", 0, "\u{e69b}", ("", "", "")),
+    ld("typst", "typ", "", 4u64, "", "code", "//", 0x7CC5BEu32, "/*", "*/", 1, "\u{f15b}", ("let set show if else for in while not and or import include return context fn auto inherit let show", "str content int float ratio length angle rel boolean array dictionary color", "true false none auto")),
+    ld("bazel", "bzl star bazel", "build workspace", 4u64, "", "code", "#", 0x9AD089u32, "", "", 0, "\u{f085}", ("load package exports_files glob filegroup py_library py_binary py_test cc_library cc_binary cc_test go_library go_binary java_library java_binary deps srcs hdrs visibility name labels visibility", "", "")),
+    ]
+}
+
+fn list_has_token(list: str, tok: str) -> bool {
+    if tok.len() == 0 { return false }
+    let n = list.len()
+    let tl = tok.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && list.byte(i) == ' ' { i += 1 }
+        if i >= n { break }
+        let s = i
+        while i < n && list.byte(i) != ' ' { i += 1 }
+        if i - s == tl && list[s..i] == tok { return true }
+    }
+    false
+}
+
+/// Looks up a language by its canonical id ("go", "python", "csharp", ...).
+pub fn lang_def_by_id(id: str) -> Option<LangDef> {
+    for d in all_lang_defs() {
+        if d.id == id { return Option<LangDef>.Some(d.clone()) }
+    }
+    Option<LangDef>.None
+}
+
+fn ext_for(path: str) -> str {
+    match (try std.path.extension(path)) {
+        .Ok(e) => ascii_lower_copy(e),
+        .Err(_) => "",
+    }
+}
+
+fn base_for(path: str) -> str {
+    match (try std.path.file_name(ascii_lower_copy(path))) {
+        .Ok(b) => b,
+        .Err(_) => "",
+    }
+}
+
+fn match_lang_ext_or_file(ext: str, base: str, allow_fallback_ext: bool) -> str {
+    // Exact filename matches first (Dockerfile, Makefile, CMakeLists.txt, .gitignore, etc.)
+    if base.len() > 0 {
+        for d in all_lang_defs() {
+            if d.files.len() > 0 && list_has_token(d.files, base) { return d.id.clone() }
+        }
+    }
+    if ext.len() > 0 {
+        for d in all_lang_defs() {
+            if d.exts.len() > 0 && list_has_token(d.exts, ext) { return d.id.clone() }
+        }
+        if allow_fallback_ext && ext == "markdown" { return "markdown" }
+    }
+    ""
+}
+
+/// Resolves a file path (or bare filename / extension hint like "py" / ".html") to a canonical language ID.
+pub fn lang_id_for_path(path: str) -> str {
+    // When passed a bare hint like "py", "rs", or ".html", treat it as an extension directly.
+    let base = base_for(path)
+    let ext = ext_for(path)
+    let direct = match_lang_ext_or_file(ext, base, true)
+    if direct.len() > 0 { return direct }
+    // Try treating the whole string as an extension hint without a dot (e.g. lang_hint = "py").
+    let clean = if path.starts_with(".") { path[1..path.len()].clone() } else { path.clone() }
+    let lower = ascii_lower_copy(clean)
+    if !lower.contains("/") && !lower.contains(".") && lower.len() > 0 {
+        if list_has_token("blood py rs ts tsx js jsx c h cpp cc cxx m mm swift kt kts sh bash zsh json jsonc yaml yml toml sql diff patch html htm xml css scss sass md lua rb go zig java hs ex exs nix cs fs dart php pl r jl nim odin cr v pas asm tf nix proto graphql tex typ clj lisp scm erl sol vue svelte astro ini", lower) {
+            let by_ext = match_lang_ext_or_file(lower, "", false)
+            if by_ext.len() > 0 { return by_ext }
+        }
+    }
+    "generic"
+}
+
+/// Canonical ID for an LSP key or legacy syntax extension hint (e.g. "clangd" -> "cpp"/"c", "tsserver" -> "typescript").
+pub fn lang_id_from_key(key: str) -> str {
+    if key == "clangd" || key == "c" { return "c" }
+    if key == "cpp" { return "cpp" }
+    if key == "tsserver" || key == "typescript" { return "typescript" }
+    if key == "javascript" { return "javascript" }
+    if key == "python" { return "python" }
+    if key == "sh" || key == "bash" || key == "shell" { return "shell" }
+    let by_ext = match_lang_ext_or_file(key, "", false)
+    if by_ext.len() > 0 { return by_ext }
+    let direct = lang_def_by_id(key)
+    if direct is .Some(d) { return d.id }
+    "generic"
+}
+
+/// Syntax highlighting hint passed to syntax.start for native grammars (or "plain" for custom lexers).
+pub fn lang_syntax_hint(id: str) -> str {
+    if let_lang(id) is .Some(d) {
+        if d.syn.len() > 0 { return d.syn.clone() }
+    }
+    "plain"
+}
+
+fn let_lang(id: str) -> Option<LangDef> {
+    lang_def_by_id(id)
+}
+
+/// Builds the cached lexer config for a Buffer from its canonical language ID.
+pub fn lex_cfg_for_lang_id(id: str) -> LexCfg {
+    if let_lang(id) is .Some(d) {
+        let custom = d.syn.len() == 0
+        return LexCfg {
+            id: d.id, custom, style: d.style, line_cmt: d.line_cmt, block_open: d.block_open, block_close: d.block_close,
+            squote: d.squote, triple: d.triple, bquote: d.bquote, nest_block: d.nest_block, lua_long: d.lua_long,
+            dollar_char: d.dollar_char, char_short: d.char_short, kw: d.kw, types: d.types, consts: d.consts,
+        }
+    }
+    LexCfg {
+        id: "generic", custom: true, style: "code", line_cmt: "//", block_open: "/*", block_close: "*/",
+        squote: true, triple: false, bquote: false, nest_block: false, lua_long: false, dollar_char: false, char_short: false,
+        kw: "return if else for while true false function class struct enum type import export const let var fn def",
+        types: "", consts: "true false",
+    }
+}
+
+/// Icon glyph + RGB for a canonical language ID; returns Option.None for unknown IDs.
+pub fn lang_icon_for_id(id: str) -> Option<(str, u32)> {
+    if let_lang(id) is .Some(d) { return Option<(str, u32)>.Some((d.icon, d.color)) }
+    Option<(str, u32)>.None
+}
+
+pub fn indent_for_lang_id(id: str, fallback: u64) -> u64 {
+    if let_lang(id) is .Some(d) { return d.indent }
+    fallback
+}
+

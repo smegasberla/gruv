@@ -1,0 +1,168 @@
+namespace gruv
+
+test "built-in theme registry keeps Ember default and has unique themes" {
+    let themes = builtin_themes()
+    assert themes.len() >= 30
+    assert themes[0].id == "ember-darkroom"
+    assert themes[0].name == "Ember Darkroom"
+    assert themes[0].hint == "dark"
+
+    let app = App.new(".")
+    assert app.theme_id == "ember-darkroom"
+    assert app.theme_name == "Ember Darkroom"
+    assert app.palette.bg == pal().bg
+    assert app.palette.sidebar_bg == pal().sidebar_bg
+    assert app.palette.cursor_line_bg == pal().cursor_line_bg
+    assert app.palette.accent == pal().accent
+    assert app.palette.syn_keyword == pal().syn_keyword
+    assert app.palette.syn_string == pal().syn_string
+
+    for i in 0..themes.len() {
+        assert themes[i].id.len() > 0
+        assert themes[i].name.len() > 0
+        assert themes[i].hint == "dark" || themes[i].hint == "light"
+        for j in i + 1..themes.len() {
+            assert themes[i].id != themes[j].id
+            assert themes[i].name != themes[j].name
+        }
+    }
+
+    assert themes[1].id == "tokyo-night"
+    assert themes[1].palette.bg == terminal.hex_color(0x1A1B26)
+    assert themes[1].palette.accent == terminal.hex_color(0x7AA2F7)
+
+    let c1 = parse_hex_color("#abc") ?? 0u32
+    let c2 = parse_hex_color("ff6b45") ?? 0u32
+    let c3 = parse_hex_color("#11223344") ?? 0u32
+    assert c1 == 0xAABBCCu32
+    assert c2 == 0xFF6B45u32
+    assert c3 == 0x112233u32
+    assert parse_hex_color("#12").is_none()
+    assert parse_hex_color("nope").is_none()
+}
+
+test "command palette selects a theme and painting follows its palette" {
+    provide { std.sys.SystemFs } {
+        let app = App.new("/tmp")
+        app.new_untitled()
+        app.buffers[0].insert_text("fn demo() {}\n")
+        app.buffers[0].set_caret(0, false)
+        app.cols = 120
+        app.rows = 36
+
+        app.open_command_palette()
+        for s in "tokyo".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        let found_idx: i64 = -1
+        let i: u64 = 0
+        while i < app.cmd_items.len() {
+            if app.cmd_items[i].id == 101 {
+                found_idx = i.to_i64()
+                break
+            }
+            i += 1
+        }
+        assert found_idx >= 0
+        app.cmd_sel = found_idx.to_u64()
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open
+        assert app.theme_id == "tokyo-night"
+        assert app.theme_name == "Tokyo Night"
+        assert app.palette.bg == terminal.hex_color(0x1A1B26)
+        assert app.palette.cursor_line_bg == terminal.hex_color(0x1F2335)
+        assert app.status == "theme: Tokyo Night"
+
+        app.prepare_frame()
+        let g = terminal.new_grid(120, 36)
+        paint(mut g, app)
+        assert terminal.cell_style(g, 110, 20).bg == terminal.hex_color(0x1A1B26)
+        assert terminal.cell_style(g, code_origin_x(app) + 1, 2).bg == terminal.hex_color(0x1F2335)
+
+        app.next_theme()
+        assert app.theme_id == "catppuccin-mocha"
+        assert app.theme_name == "Catppuccin Mocha"
+        assert app.palette.bg == terminal.hex_color(0x1E1E2E)
+    }
+}
+
+test "custom theme JSON supports bases, section overrides, and aliases" {
+    let json = "{\"name\":\"My Ocean\",\"base\":\"nord\",\"colors\":{\"bg\":\"#101820\",\"accent\":\"#44C8FF\",\"keyword\":\"#FF8844\"},\"ui\":{\"selection_bg\":\"#224466\"},\"type\":\"light\",\"author\":\"tester\"}"
+    match custom_theme_from_json(json, "custom-my-ocean", "fallback") {
+        .Some(t) => {
+            assert t.id == "custom-my-ocean"
+            assert t.name == "My Ocean"
+            assert t.hint == "custom light"
+            assert t.custom
+            assert t.palette.bg == terminal.hex_color(0x101820)
+            assert t.palette.accent == terminal.hex_color(0x44C8FF)
+            assert t.palette.syn_keyword == terminal.hex_color(0xFF8844)
+            assert t.palette.syn_control == terminal.hex_color(0x44C8FF)
+            assert t.palette.selection_bg == terminal.hex_color(0x224466)
+            // Inherited from the Nord base.
+            assert t.palette.sidebar_bg == terminal.hex_color(0x272C36)
+            assert t.palette.syn_string == terminal.hex_color(0xA3BE8C)
+        },
+        .None => assert false,
+    }
+    assert custom_theme_from_json("{bad json", "x", "fallback").is_none()
+
+    // Direct top-level keys and the design/palette.json alias names both work.
+    let aliased = "{\"bg_base\":\"#010203\",\"fg\":\"#F0F0F0\",\"constant\":\"#ABCDEF\",\"unknown_key\":\"ignored\"}"
+    match custom_theme_from_json(aliased, "custom-alias", "Alias File") {
+        .Some(t) => {
+            assert t.name == "Alias File"
+            assert t.hint == "custom"
+            assert t.palette.bg == terminal.hex_color(0x010203)
+            assert t.palette.fg == terminal.hex_color(0xF0F0F0)
+            assert t.palette.syn_const == terminal.hex_color(0xABCDEF)
+            assert t.palette.accent == pal().accent
+        },
+        .None => assert false,
+    }
+}
+
+test "custom theme files load, reload, and run from the command palette" {
+    provide { std.sys.MemFs } {
+        let dir = "/themes"
+        let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => assert false }
+        let _ = std.sys.write_text("${dir}/lagoon.json", "{\"name\":\"Lagoon\",\"colors\":{\"bg\":\"#0A2233\",\"accent\":\"#33DDBB\",\"keyword\":\"#FFAA55\"}}") catch { std.sys.IoError { .. } => assert false }
+        let _ = std.sys.write_text("${dir}/broken.json", "{not valid") catch { std.sys.IoError { .. } => assert false }
+
+        let app = App.new(".")
+        app.custom_theme_dirs = [dir]
+        let n = app.reload_custom_themes()
+        assert n == 1
+        let custom_idx: i64 = -1
+        let i: u64 = 0
+        while i < app.themes.len() {
+            if app.themes[i].id == "custom-lagoon" {
+                custom_idx = i.to_i64()
+                break
+            }
+            i += 1
+        }
+        assert custom_idx >= 0
+        let ci = custom_idx.to_u64()
+        assert app.themes[ci].name == "Lagoon"
+        assert app.themes[ci].custom
+        assert app.themes[ci].hint == "custom"
+        assert app.themes[ci].palette.bg == terminal.hex_color(0x0A2233)
+        assert app.themes[ci].palette.sidebar_bg == pal().sidebar_bg
+
+        app.open_command_palette()
+        for s in "reload custom".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.cmd_items[0].id == 99
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.status == "loaded 1 custom themes"
+
+        let _ = app.run_command(100 + ci)
+        assert app.theme_id == "custom-lagoon"
+        assert app.theme_name == "Lagoon"
+        assert app.palette.bg == terminal.hex_color(0x0A2233)
+        assert app.palette.accent == terminal.hex_color(0x33DDBB)
+        assert app.status == "theme: Lagoon"
+    }
+}

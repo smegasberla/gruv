@@ -1,0 +1,245 @@
+namespace gruv
+
+pub struct CmdDef {
+    pub id: u64
+    pub title: str
+    pub group: str
+    pub hint: str
+}
+
+priv fn mk_cmd(id: u64, title: str, group: str, hint: str) -> CmdDef {
+    CmdDef { id: id, title: title.clone(), group: group.clone(), hint: hint.clone() }
+}
+
+pub fn command_catalog() -> Vec<CmdDef> {
+    let out: Vec<CmdDef> = []
+    out.push(mk_cmd(14, "Code: IntelliSense Completion", "LSP", "ctrl+space"))
+    out.push(mk_cmd(15, "Code: Show Hover Documentation", "LSP", "ctrl+k"))
+    out.push(mk_cmd(16, "Code: Go to Definition", "LSP", "f12"))
+    out.push(mk_cmd(1, "Sidebar: Focus File Explorer", "View", "ctrl+o"))
+    out.push(mk_cmd(3, "File: Quick Open File", "File", "ctrl+p"))
+    out.push(mk_cmd(8, "Edit: Find and Replace", "Edit", "ctrl+f"))
+    out.push(mk_cmd(18, "HTML: Close Tag at Cursor", "HTML", "</>"))
+    out.push(mk_cmd(19, "Code: Jump to Next Diagnostic", "LSP", "diag"))
+    out.push(mk_cmd(17, "LSP: Restart Language Server", "LSP", "restart"))
+    out.push(mk_cmd(2, "Sidebar: Toggle Visibility", "View", "f2"))
+    out.push(mk_cmd(4, "File: New File…", "File", "ctrl+n"))
+    out.push(mk_cmd(5, "File: Save Current File", "File", "ctrl+s"))
+    out.push(mk_cmd(6, "File: Close Current Buffer", "File", "ctrl+w"))
+    out.push(mk_cmd(7, "Sidebar: Refresh File Tree", "View", "f5"))
+    out.push(mk_cmd(9, "Edit: Toggle Line Comment", "Edit", "ctrl+/"))
+    out.push(mk_cmd(10, "Edit: Duplicate Line or Selection", "Edit", "ctrl+d"))
+    out.push(mk_cmd(11, "Edit: Undo", "Edit", "ctrl+z"))
+    out.push(mk_cmd(12, "Edit: Redo", "Edit", "ctrl+y"))
+    out.push(mk_cmd(13, "Edit: Select All", "Edit", "ctrl+a"))
+    out.push(mk_cmd(20, "Edit: Indent Selection", "Edit", "tab"))
+    out.push(mk_cmd(21, "Edit: Outdent Selection", "Edit", "shift+tab"))
+    out.push(mk_cmd(22, "View: Next Buffer", "View", "alt+tab"))
+    out.push(mk_cmd(23, "View: Previous Buffer", "View", "alt+shift+tab"))
+    out.push(mk_cmd(98, "Theme: Next Theme", "Theme", "cycle"))
+    out.push(mk_cmd(99, "Theme: Reload Custom Themes", "Theme", "reload"))
+    out.push(mk_cmd(24, "App: Quit Gruv", "App", "ctrl+q"))
+    out
+}
+
+pub fn palette_box_geom(cols: u64, rows: u64) -> (u64, u64, u64, u64) {
+    let bw = std.num.min<u64>(84, if cols > 6 { cols - 6 } else { 12 })
+    let bh = std.num.min<u64>(15, if rows > 4 { rows - 4 } else { 6 })
+    let bx = if cols > bw { (cols - bw) / 2 } else { 0 }
+    let by: u64 = 2
+    (bx, by, bw, bh)
+}
+
+pub fn App.open_command_palette(mut a: App) {
+    a.cmd_open = true
+    a.cmd_query = ""
+    a.cmd_sel = 0
+    a.cmd_scroll = 0
+    a.close_completion()
+    a.hover_open = false
+    a.lens_open = false
+    a.find_open = false
+    a.rename_open = false
+    a.side_prompt_mode = 0
+    a.sidebar_focus = false
+    a.cmd_refresh()
+}
+
+pub fn App.cmd_refresh(mut a: App) {
+    let catalog = command_catalog()
+    let ti: u64 = 0
+    while ti < a.themes.len() {
+        let t = a.themes[ti]
+        catalog.push(CmdDef { id: 100 + ti, title: "Theme: ${t.name}", group: "Theme", hint: t.hint.clone() })
+        ti += 1
+    }
+    let q = a.cmd_query
+    let matched: Vec<CmdDef> = []
+    let scores: Vec<i64> = []
+    for c in catalog {
+        let sc: i64 = if q.is_empty() {
+            0
+        } else {
+            let hay = "${c.title} ${c.group} ${c.hint}"
+            subseq_score(q, hay)
+        }
+        if sc < 0 { continue }
+        let bonus: i64 = if !q.is_empty() && ascii_lower_copy(c.title).contains(ascii_lower_copy(q)) { 50 } else { 0 }
+        let score = sc + bonus
+        matched.push(c.clone())
+        scores.push(score)
+    }
+    // Insertion sort by descending score using swap only.
+    let i: u64 = 1
+    while i < scores.len() {
+        let j = i
+        while j > 0 && scores[j] > scores[j - 1] {
+            scores.swap(j, j - 1)
+            matched.swap(j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+    a.cmd_items = move matched
+    a.cmd_sel = 0
+    a.cmd_scroll = 0
+}
+
+pub fn App.run_command(mut a: App, id: u64) -> bool needs { std.sys.Fs } {
+    a.cmd_open = false
+    a.close_completion()
+    if id == 24 { return a.request_quit() }
+    if id == 1 { a.focus_sidebar(); return false }
+    if id == 2 { a.toggle_sidebar_visible(); return false }
+    if id == 3 { a.open_lens(); return false }
+    if id == 4 { a.start_new_file_prompt(); return false }
+    if id == 5 {
+        if !a.buffers.is_empty() { let _ = a.save_active() }
+        return false
+    }
+    if id == 6 { a.close_active(); return false }
+    if id == 7 { a.sidebar.rebuild(); a.status = "refreshed files"; return false }
+    if id == 8 {
+        if !a.buffers.is_empty() { a.open_find() }
+        return false
+    }
+    if id == 22 { a.switch_by(1); return false }
+    if id == 23 { a.switch_by(-1); return false }
+    if id == 98 { a.next_theme(); return false }
+    if id == 99 {
+        let n = a.reload_custom_themes()
+        a.status = "loaded ${n} custom themes"
+        return false
+    }
+    if id >= 100 {
+        let ti = id - 100
+        if ti < a.themes.len() {
+            let tid = a.themes[ti].id.clone()
+            if a.apply_theme_by_id(tid) {
+                let nm = a.theme_name.clone()
+                a.status = "theme: ${nm}"
+            }
+        }
+        return false
+    }
+
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return false }
+    let i = a.active
+    a.sidebar_focus = false
+    if id == 9 {
+        a.buffers[i].toggle_lang_comments()
+        a.ensure_active_visible()
+    } else if id == 10 {
+        let _ = a.buffers[i].duplicate_selection_or_line()
+        a.ensure_active_visible()
+    } else if id == 11 {
+        let _ = a.buffers[i].undo()
+        a.ensure_active_visible()
+    } else if id == 12 {
+        let _ = a.buffers[i].redo()
+        a.ensure_active_visible()
+    } else if id == 13 {
+        a.buffers[i].select_all()
+    } else if id == 14 {
+        a.trigger_completion(true)
+    } else if id == 15 {
+        a.request_hover()
+    } else if id == 16 {
+        a.request_definition()
+    } else if id == 17 {
+        a.lsp_restart_req = true
+        a.status = "restarting LSP server"
+    } else if id == 18 {
+        if close_html_tag_at_caret(mut a.buffers[i]) {
+            a.status = "closed html tag"
+            a.ensure_active_visible()
+        } else {
+            a.status = "no open tag to close before cursor"
+        }
+    } else if id == 19 {
+        a.jump_next_diagnostic()
+    } else if id == 20 {
+        let _ = a.buffers[i].indent_lines(false)
+        a.ensure_active_visible()
+    } else if id == 21 {
+        let _ = a.buffers[i].indent_lines(true)
+        a.ensure_active_visible()
+    }
+    false
+}
+
+pub fn palette_visible_count(a: App, cols: u64, rows: u64) -> u64 {
+    let max_vis = palette_list_rows(cols, rows)
+    if a.cmd_items.is_empty() { return 1 }
+    std.num.min<u64>(a.cmd_items.len(), max_vis)
+}
+pub fn palette_list_rows(cols: u64, rows: u64) -> u64 {
+    std.num.min<u64>(10, palette_box_geom(cols, rows).3 - 4)
+}
+
+pub fn cmd_scroll_sel_pub(mut a: App) {
+    cmd_scroll_sel(mut a)
+}
+
+priv fn cmd_scroll_sel(mut a: App) {
+    let max_vis = palette_list_rows(a.cols, a.rows)
+    if a.cmd_sel < a.cmd_scroll { a.cmd_scroll = a.cmd_sel }
+    if a.cmd_sel >= a.cmd_scroll + max_vis { a.cmd_scroll = a.cmd_sel + 1 - max_vis }
+}
+
+priv fn handle_cmd_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        a.cmd_open = false
+        return false
+    }
+    if ctrl && !alt && matches_letter(code, 'q') {
+        a.cmd_open = false
+        return a.request_quit()
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        if a.cmd_sel < a.cmd_items.len() {
+            let id = a.cmd_items[a.cmd_sel].id
+            return a.run_command(id)
+        }
+        a.cmd_open = false
+        return false
+    }
+    if code == terminal.KEY_UP || (ctrl && matches_letter(code, 'p')) {
+        if a.cmd_sel > 0 { a.cmd_sel -= 1 } else if !a.cmd_items.is_empty() { a.cmd_sel = a.cmd_items.len() - 1 }
+    } else if code == terminal.KEY_DOWN || (ctrl && matches_letter(code, 'n')) {
+        if a.cmd_sel + 1 < a.cmd_items.len() { a.cmd_sel += 1 } else { a.cmd_sel = 0 }
+    } else if code == terminal.KEY_BACKSPACE {
+        pop_char(mut a.cmd_query)
+        a.cmd_refresh()
+        return false
+    } else {
+        let ts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
+        if ts != 0 {
+            a.cmd_query.push(std.text.from_scalar(ts))
+            a.cmd_refresh()
+        }
+        return false
+    }
+    cmd_scroll_sel(mut a)
+    false
+}

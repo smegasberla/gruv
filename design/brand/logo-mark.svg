@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-labelledby="title desc">
+  <title id="title">Gruv mark</title>
+  <desc id="desc">Gruv app mark: an espresso rounded terminal tile with an ember-coral block caret framed by brass focus brackets and a warm code baseline.</desc>
+  <g transform="translate(-23 -20)">
+  <g>
+    <rect x="28" y="25" width="150" height="150" rx="34" fill="#191512" stroke="#4A3D31" stroke-width="2.5"/>
+    <path d="M 54 100 H 152" fill="none" stroke="#5A4937" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 58 72 V 55 H 75 M 148 72 V 55 H 131 M 58 128 V 145 H 75 M 148 128 V 145 H 131" fill="none" stroke="#EDB55E" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="91" y="64" width="24" height="72" rx="7" fill="#FF6B45"/>
+  </g>
+  </g>
+</svg>

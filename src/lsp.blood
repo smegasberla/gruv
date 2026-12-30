@@ -1,0 +1,399 @@
+namespace gruv
+
+pub struct CompEntry {
+    pub label: str = ""
+    pub insert_text: str = ""
+    pub detail: str = ""
+    pub kind: u64 = 1
+}
+
+pub struct DiagEntry {
+    pub line: u64 = 0
+    pub col: u64 = 0
+    pub end_col: u64 = 0
+    pub message: str = ""
+    pub severity: u64 = 1
+}
+
+pub struct LspSpec {
+    pub key: str
+    pub language_id: str
+    pub program: str
+    pub args: Vec<str>
+    pub lang_key: str
+}
+
+/// Maps a file extension to an LSP server command and language id.
+/// `program` is the bare binary name; resolved to an absolute path at spawn time.
+pub fn lsp_spec_for_path(path: str) -> LspSpec {
+    let lid = lang_id_for_path(path)
+    if lid == "blood" { return LspSpec { key: "blood", language_id: "blood", program: "blood", args: ["lsp"], lang_key: "blood" } }
+    if lid == "python" { return LspSpec { key: "python", language_id: "python", program: "pyright-langserver", args: ["--stdio"], lang_key: "python" } }
+    if lid == "rust" { return LspSpec { key: "rust", language_id: "rust", program: "rust-analyzer", args: [], lang_key: "rust" } }
+    if lid == "c" { return LspSpec { key: "clangd", language_id: "c", program: "clangd", args: ["--background-index", "--header-insertion=never"], lang_key: "clangd" } }
+    if lid == "cpp" { return LspSpec { key: "clangd", language_id: "cpp", program: "clangd", args: ["--background-index", "--header-insertion=never"], lang_key: "clangd" } }
+    if lid == "objc" { return LspSpec { key: "clangd", language_id: "objective-c", program: "clangd", args: ["--background-index", "--header-insertion=never"], lang_key: "clangd" } }
+    if lid == "html" { return LspSpec { key: "html", language_id: "html", program: "vscode-html-language-server", args: ["--stdio"], lang_key: "html" } }
+    if lid == "css" || lid == "scss" { return LspSpec { key: "css", language_id: lid, program: "vscode-css-language-server", args: ["--stdio"], lang_key: "css" } }
+    if lid == "json" { return LspSpec { key: "json", language_id: "json", program: "vscode-json-language-server", args: ["--stdio"], lang_key: "json" } }
+    if lid == "markdown" { return LspSpec { key: "markdown", language_id: "markdown", program: "vscode-markdown-language-server", args: ["--stdio"], lang_key: "markdown" } }
+    if lid == "typescript" || lid == "tsx" {
+        let lang_id = if lid == "tsx" { "typescriptreact" } else { "typescript" }
+        return LspSpec { key: "tsserver", language_id: lang_id, program: "typescript-language-server", args: ["--stdio"], lang_key: "typescript" }
+    }
+    if lid == "javascript" || lid == "jsx" {
+        let lang_id = if lid == "jsx" { "javascriptreact" } else { "javascript" }
+        return LspSpec { key: "tsserver", language_id: lang_id, program: "typescript-language-server", args: ["--stdio"], lang_key: "javascript" }
+    }
+    if lid == "go" { return LspSpec { key: "go", language_id: "go", program: "gopls", args: [], lang_key: "go" } }
+    if lid == "shell" { return LspSpec { key: "shell", language_id: "shellscript", program: "bash-language-server", args: ["start"], lang_key: "shell" } }
+    if lid == "yaml" { return LspSpec { key: "yaml", language_id: "yaml", program: "yaml-language-server", args: ["--stdio"], lang_key: "yaml" } }
+    if lid == "lua" { return LspSpec { key: "lua", language_id: "lua", program: "lua-language-server", args: [], lang_key: "lua" } }
+    if lid == "zig" { return LspSpec { key: "zig", language_id: "zig", program: "zls", args: [], lang_key: "zig" } }
+    if lid == "nix" { return LspSpec { key: "nix", language_id: "nix", program: "nil", args: [], lang_key: "nix" } }
+    if lid == "ruby" { return LspSpec { key: "ruby", language_id: "ruby", program: "ruby-lsp", args: ["stdio"], lang_key: "ruby" } }
+    if lid == "kotlin" { return LspSpec { key: "kotlin", language_id: "kotlin", program: "kotlin-language-server", args: ["--stdio"], lang_key: "kotlin" } }
+    if lid == "swift" { return LspSpec { key: "swift", language_id: "swift", program: "sourcekit-lsp", args: [], lang_key: "swift" } }
+    if lid == "csharp" { return LspSpec { key: "csharp", language_id: "csharp", program: "csharp-ls", args: [], lang_key: "csharp" } }
+    if lid == "haskell" { return LspSpec { key: "haskell", language_id: "haskell", program: "haskell-language-server-wrapper", args: ["--stdio"], lang_key: "haskell" } }
+    if lid == "ocaml" { return LspSpec { key: "ocaml", language_id: "ocaml", program: "ocamllsp", args: [], lang_key: "ocaml" } }
+    if lid == "clojure" { return LspSpec { key: "clojure", language_id: "clojure", program: "clojure-lsp", args: [], lang_key: "clojure" } }
+    if lid == "elixir" { return LspSpec { key: "elixir", language_id: "elixir", program: "elixir-ls", args: [], lang_key: "elixir" } }
+    if lid == "erlang" { return LspSpec { key: "erlang", language_id: "erlang", program: "erlang_ls", args: [], lang_key: "erlang" } }
+    if lid == "dart" { return LspSpec { key: "dart", language_id: "dart", program: "dart", args: ["language-server"], lang_key: "dart" } }
+    if lid == "php" { return LspSpec { key: "php", language_id: "php", program: "intelephense", args: ["--stdio"], lang_key: "php" } }
+    if lid == "vue" { return LspSpec { key: "vue", language_id: "vue", program: "vue-language-server", args: ["--stdio"], lang_key: "vue" } }
+    if lid == "svelte" { return LspSpec { key: "svelte", language_id: "svelte", program: "svelteserver", args: ["--stdio"], lang_key: "svelte" } }
+    if lid == "astro" { return LspSpec { key: "astro", language_id: "astro", program: "astro-ls", args: ["--stdio"], lang_key: "astro" } }
+    if lid == "toml" { return LspSpec { key: "toml", language_id: "toml", program: "taplo", args: ["lsp", "stdio"], lang_key: "toml" } }
+    if lid == "docker" { return LspSpec { key: "docker", language_id: "dockerfile", program: "docker-langserver", args: ["--stdio"], lang_key: "docker" } }
+    if lid == "terraform" { return LspSpec { key: "terraform", language_id: "terraform", program: "terraform-ls", args: ["serve"], lang_key: "terraform" } }
+    if lid == "latex" { return LspSpec { key: "latex", language_id: "latex", program: "texlab", args: [], lang_key: "latex" } }
+    if lid == "typst" { return LspSpec { key: "typst", language_id: "typst", program: "tinymist", args: [], lang_key: "typst" } }
+    if lid == "sql" { return LspSpec { key: "sql", language_id: "sql", program: "sqls", args: [], lang_key: "sql" } }
+    if lid == "scala" { return LspSpec { key: "scala", language_id: "scala", program: "metals", args: [], lang_key: "scala" } }
+    if lid == "graphql" { return LspSpec { key: "graphql", language_id: "graphql", program: "graphql-lsp", args: ["server", "-m", "stream"], lang_key: "graphql" } }
+    LspSpec { key: "", language_id: "", program: "", args: [], lang_key: lid }
+}
+
+pub fn find_lsp_binary(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = []
+    if std.sys.Env.var("PATH") is .Some(pv) {
+        for d in pv.split(":") { if !d.is_empty() { dirs.push(d.clone()) } }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        for sub in [".blood/bin", ".cargo/bin", ".npm-global/bin", ".local/bin"] {
+            let d = std.path.join(home, sub)
+            dirs.push(d)
+        }
+    }
+    dirs.push("/usr/local/bin")
+    dirs.push("/usr/bin")
+    for d in dirs {
+        let cand = std.path.join(d, name)
+        if std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false } {
+            return cand
+        }
+    }
+    ""
+}
+
+pub fn resolve_lsp_spec(path: str) -> LspSpec needs { std.sys.Env, std.sys.Fs } {
+    let base = lsp_spec_for_path(path)
+    if base.program.is_empty() { return base }
+    let full = find_lsp_binary(base.program)
+    if full.is_empty() {
+        let alts: Vec<str> = []
+        let alt_args: Vec<str> = []
+        if base.key == "python" {
+            alts.push("pylsp"); alts.push("basedpyright-langserver")
+            alt_args.push(""); alt_args.push("--stdio")
+        } else if base.key == "nix" {
+            alts.push("nixd"); alts.push("nixpkgs-fmt"); alt_args.push(""); alt_args.push("")
+        } else if base.key == "clangd" {
+            alts.push("clangd-18"); alts.push("clangd-17"); alt_args.push(""); alt_args.push("")
+        } else if base.key == "lua" {
+            alts.push("lua-lsp"); alt_args.push("--stdio")
+        }
+        for i in 0..alts.len() {
+            let cand = find_lsp_binary(alts[i])
+            if !cand.is_empty() {
+                let args2: Vec<str> = if base.key == "nix" || base.key == "lua" { if alt_args[i].len() > 0 { [alt_args[i].clone()] } else { base.args } } else { base.args }
+                return LspSpec { key: base.key, language_id: base.language_id, program: cand, args: args2, lang_key: base.lang_key }
+            }
+        }
+        return LspSpec { key: base.key, language_id: base.language_id, program: "", args: base.args, lang_key: base.lang_key }
+    }
+    LspSpec { key: base.key, language_id: base.language_id, program: full, args: base.args, lang_key: base.lang_key }
+}
+
+pub fn keywords_for_lang(lang_key: str) -> Vec<str> {
+    let lid = lang_id_from_key(lang_key)
+    if lang_def_by_id(lid) is .Some(d) {
+        let kw_out: Vec<str> = []
+        for w in d.kw.split(" ") { if w.len() > 0 { kw_out.push(w.clone()) } }
+        for w in d.types.split(" ") { if w.len() > 0 { kw_out.push(w.clone()) } }
+        if kw_out.len() > 0 { return kw_out }
+    }
+    let spec_key = if lang_key.ends_with(".py") { "python" } else { lang_key }
+    let raw = if spec_key == "blood" || spec_key == "py" {
+        "fn let struct enum match if else for while loop return break continue pub priv namespace impl trait test needs fails provide true false move defer errdefer linear self Self"
+    } else if spec_key == "python" {
+        "def return import from as class if elif else for while in not and or is None True False try except finally with lambda pass yield async await raise assert break continue global nonlocal self print len range str int dict list set tuple"
+    } else if spec_key == "rust" {
+        "fn let pub struct enum impl trait match if else for while loop return break continue use mod crate self super const static ref move async await where type dyn true false String Vec Option Some None Result Ok Err Box u64 u32 usize i64 i32 str bool"
+    } else if spec_key == "clangd" || spec_key == "c" || spec_key == "cpp" {
+        "int char void float double long short unsigned signed const static struct class enum union return if else for while do switch case break continue namespace template typename public private virtual override auto true false nullptr include define sizeof typedef extern inline bool"
+    } else if spec_key == "typescript" || spec_key == "javascript" || spec_key.starts_with(".ts") || spec_key.starts_with(".js") {
+        "function const let var return if else for of in while do switch case break continue class extends new import export from default async await yield try catch finally throw typeof instanceof true false null undefined interface type implements public private readonly string number boolean Promise Array console document window"
+    } else if spec_key == "html" {
+        "div span p a ul ol li h1 h2 h3 h4 header footer nav main section article button input form label img script style link meta body html head title table tr td th class id href src alt type value name onclick"
+    } else if spec_key == "css" {
+        "color background background-color margin padding display position width height flex grid border font-size font-family font-weight align-items justify-content gap top left right bottom opacity cursor z-index"
+    } else if spec_key == "go" || spec_key.ends_with(".go") {
+        "package import func type struct interface map chan go defer return if else for range switch case break continue var const true false nil string int int64 uint64 byte rune error make new append len cap"
+    } else if spec_key == "sh" || spec_key.ends_with(".sh") {
+        "function if then else elif fi for in do done while case esac return local export echo cd exit set trap read source"
+    } else {
+        "return if else for while true false function class struct enum type import export const let var pub fn def"
+    }
+    let v: Vec<str> = raw.split(" ")
+    v
+}
+
+fn score_comp_items(items: [CompEntry], prefix: str) -> (Vec<CompEntry>, Vec<i64>) {
+    let matched: Vec<CompEntry> = []
+    let scores: Vec<i64> = []
+    let pl = ascii_lower_copy(prefix)
+    for it in items {
+        let base = subseq_score(pl, it.label)
+        if base < 0 { continue }
+        let low_l = ascii_lower_copy(it.label)
+        let s = if pl.is_empty() { 1000 - matched.len().to_i64() } else { base }
+        if !pl.is_empty() && low_l.starts_with(pl) { s += 1000 }
+        if pl.is_empty() { s = 100000 - matched.len().to_i64() }
+        matched.push(it.clone())
+        scores.push(s)
+    }
+    let i: u64 = 1
+    while i < scores.len() {
+        let j = i
+        while j > 0 && scores[j] > scores[j - 1] {
+            scores.swap(j, j - 1)
+            matched.swap(j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+    (matched, scores)
+}
+
+/// Filters `comp_all` against `comp_prefix` into `comp_items` and adjusts selection/scroll.
+pub fn App.filter_completions(mut a: App) {
+    let (matched, _) = score_comp_items(a.comp_all, a.comp_prefix)
+    a.comp_items = move matched
+    if a.comp_items.is_empty() {
+        a.comp_open = false
+        return
+    }
+    if a.comp_sel >= a.comp_items.len() { a.comp_sel = 0 }
+    let max_vis: u64 = 8
+    if a.comp_sel < a.comp_scroll { a.comp_scroll = a.comp_sel }
+    if a.comp_sel >= a.comp_scroll + max_vis { a.comp_scroll = a.comp_sel + 1 - max_vis }
+    a.comp_open = true
+}
+
+/// Builds completion candidates from language keywords + identifiers in the buffer.
+/// Works for every language immediately, and bridges the gap while an LSP responds.
+pub fn App.show_local_completions(mut a: App, manual: bool) {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    a.comp_all = []
+    let b = a.buffers[a.active]
+    let prefix = current_word_prefix(b)
+    let spec = lsp_spec_for_path(b.path)
+    let kws = keywords_for_lang(spec.key)
+    let seen: Map<str, bool> = Map.new()
+    for kw in kws {
+        if kw.is_empty() { continue }
+        seen.insert(kw.clone(), true)
+        a.comp_all.push(CompEntry { label: kw.clone(), insert_text: kw.clone(), detail: "keyword", kind: 14 })
+    }
+    let text = b.doc.to_str()
+    let i: u64 = 0
+    let added: u64 = 0
+    while i < text.len() && added < 260 {
+        if is_ident_byte(text.byte(i)) {
+            let start = i
+            while i < text.len() && is_ident_byte(text.byte(i)) { i += 1 }
+            if i - start >= 3 {
+                let w = text[start..i].clone()
+                if w != prefix {
+                    if !seen.contains(w) {
+                        seen.insert(w.clone(), true)
+                        a.comp_all.push(CompEntry { label: w.clone(), insert_text: w, detail: "buffer", kind: 6 })
+                        added += 1
+                    }
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    a.comp_prefix = prefix
+    a.comp_manual = manual
+    a.comp_sel = 0
+    a.comp_scroll = 0
+    a.filter_completions()
+}
+
+pub fn App.close_completion(mut a: App) {
+    a.comp_open = false
+    a.comp_sel = 0
+    a.comp_scroll = 0
+    a.comp_all = []
+    a.comp_items = []
+}
+
+pub fn App.accept_completion(mut a: App) -> bool {
+    if !a.comp_open || a.comp_sel >= a.comp_items.len() || a.buffers.is_empty() || a.active >= a.buffers.len() { return false }
+    let ins = a.comp_items[a.comp_sel].insert_text.clone()
+    let i = a.active
+    let start = if a.buffers[i].has_selection() { a.buffers[i].sel_start() } else { word_start_before(a.buffers[i], a.buffers[i].caret) }
+    let end = if a.buffers[i].has_selection() { a.buffers[i].sel_end() } else { a.buffers[i].caret }
+    a.buffers[i].anchor = start
+    a.buffers[i].caret = end
+    let ok = a.buffers[i].replace_selection(ins)
+    a.close_completion()
+    a.hover_open = false
+    a.ensure_active_visible()
+    ok
+}
+
+pub fn App.trigger_completion(mut a: App, manual: bool) {
+    a.hover_open = false
+    if manual {
+        a.comp_explicit_now = true
+        a.comp_manual = true
+    } else {
+        a.comp_auto_now = true
+    }
+}
+
+pub fn App.request_hover(mut a: App) {
+    a.lsp_hover_now = true
+}
+
+pub fn App.request_definition(mut a: App) {
+    a.lsp_def_now = true
+}
+
+pub fn App.jump_next_diagnostic(mut a: App) {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let path = a.buffers[a.active].path
+    let opt = a.diagnostics.get_view(path)
+    match opt {
+        .None => {
+            a.status = "no diagnostics for this file"
+        },
+        .Some(list) => {
+            if list.len() == 0 {
+                a.status = "no diagnostics for this file"
+                return
+            }
+            let ai = a.active
+            let cur_li = a.buffers[ai].line_of(a.buffers[ai].caret)
+            let pick: u64 = 0
+            for i in 0..list.len() {
+                if list[i].line > cur_li { pick = i; break }
+            }
+            let d = list[pick]
+            if d.line >= a.buffers[ai].line_count() {
+                a.status = "diagnostic line out of range"
+                return
+            }
+            let (ls, le) = a.buffers[ai].line_bounds(d.line)
+            let pos = std.num.min<u64>(le, ls + d.col)
+            a.buffers[ai].set_caret(pos, false)
+            a.ensure_active_visible()
+            a.status = "${d.line + 1}: ${d.message}"
+        }
+    }
+}
+
+/// Handles keys while IntelliSense completion popup is open. Returns true if consumed.
+priv fn handle_comp_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool {
+    if code == terminal.KEY_ESCAPE {
+        a.close_completion()
+        return true
+    }
+    if code == terminal.KEY_ENTER || code == 13 {
+        if !shift && !alt && !ctrl {
+            a.accept_completion()
+            return true
+        }
+        a.close_completion()
+        return false
+    }
+    if code == terminal.KEY_TAB && !shift && !ctrl && !alt {
+        a.accept_completion()
+        return true
+    }
+    if code == terminal.KEY_UP || (ctrl && matches_letter(code, 'p')) {
+        if a.comp_sel > 0 { a.comp_sel -= 1 }
+        if a.comp_sel < a.comp_scroll { a.comp_scroll = a.comp_sel }
+        return true
+    }
+    if code == terminal.KEY_DOWN || (ctrl && matches_letter(code, 'n')) {
+        if a.comp_sel + 1 < a.comp_items.len() { a.comp_sel += 1 }
+        let max_vis: u64 = 8
+        if a.comp_sel >= a.comp_scroll + max_vis { a.comp_scroll = a.comp_sel + 1 - max_vis }
+        return true
+    }
+    if !a.buffers.is_empty() && a.active < a.buffers.len() {
+        if code == terminal.KEY_BACKSPACE {
+            autoclose_backspace(mut a.buffers[a.active])
+            a.comp_prefix = current_word_prefix(a.buffers[a.active])
+            a.comp_sel = 0
+            if a.comp_prefix.is_empty() && !a.comp_manual {
+                a.close_completion()
+            } else {
+                a.filter_completions()
+            }
+            a.ensure_active_visible()
+            return true
+        }
+        let ts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
+        if ts >= 32 && ts < 128 && is_ident_byte(ts.to_u8()) {
+            insert_code_scalar(mut a.buffers[a.active], ts)
+            a.comp_prefix = current_word_prefix(a.buffers[a.active])
+            a.comp_sel = 0
+            a.filter_completions()
+            a.ensure_active_visible()
+            return true
+        }
+    }
+    a.close_completion()
+    false
+}
+
+/// Geometry `(bx, by, bw, bh)` for the completion popup near the active caret.
+pub fn comp_popup_geom(a: App) -> (u64, u64, u64, u64) {
+    let bw = std.num.min<u64>(58, if a.cols > 8 { a.cols - 8 } else { 16 })
+    let bh = std.num.min<u64>(10, a.comp_items.len() + 2)
+    let bh2 = if bh < 3 { 3 } else { bh }
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return (2, 3, bw, bh2) }
+    let b = a.buffers[a.active]
+    let li = b.line_of(b.caret)
+    let sy = 2 + if li >= b.scroll_y { li - b.scroll_y } else { 0 }
+    let vx = b.caret_view_x()
+    let sx = code_origin_x(a) + (if vx >= b.scroll_x { vx - b.scroll_x } else { 0 })
+    let raw_bx =  if sx >= a.cols / 2 { sx } else { sx }
+    let max_bx = if a.cols > bw + 1 { a.cols - bw - 1 } else { 0 }
+    let bx = std.num.min<u64>(std.num.max<u64>(code_origin_x(a), raw_bx), max_bx)
+    let by = if sy + 1 + bh2 < a.rows - 1 { sy + 1 } else if sy > bh2 { sy - bh2 } else { sy + 1 }
+    (bx, by, bw, bh2)
+}
+
+pub fn comp_visible_rows(bh: u64) -> u64 {
+    bh - 2
+}

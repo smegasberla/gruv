@@ -1,0 +1,876 @@
+namespace gruv
+
+pub fn App.prepare_frame(mut a: App) {
+    a.ensure_active_visible()
+    let k: u64 = 0
+    while k < a.buffers.len() {
+        let _ = a.buffers[k].is_dirty()
+        k += 1
+    }
+    if !a.buffers.is_empty() && a.active < a.buffers.len() {
+        let li_end = a.buffers[a.active].scroll_y + code_view_h(a) + 2
+        a.buffers[a.active].ensure_checkpoints(li_end)
+    }
+}
+
+priv fn fill_bg(mut g: terminal.Grid, x: u64, y: u64, w: u64, h: u64, c: terminal.Color) {
+    if w == 0 || h == 0 { return }
+    terminal.clear_rect(mut g, ui.tokens.Area.new(x.to_u16(), y.to_u16(), w.to_u16(), h.to_u16()), sty(c, c))
+}
+
+priv fn put_ch(mut g: terminal.Grid, x: u64, y: u64, c: str, style: terminal.Style) {
+    let _ = terminal.put_str_clipped(mut g, x, y, std.text.str_width(c), c, style)
+}
+
+priv fn rel_dir_of(root: str, path: str) -> str {
+    let dir = std.path.parent(path) ?? ""
+    if dir == root {
+        return std.path.file_name(root) ?? root
+    }
+    let rel = std.path.relative(root, dir)
+    if rel.starts_with("..") {
+        let base = std.path.file_name(dir) ?? dir
+        return "…/${base}"
+    }
+    if rel.len() > 0 { rel } else { dir }
+}
+
+pub fn paint(mut g: terminal.Grid, a: App) {
+    let p = a.palette.clone()
+    let cols = g.cols
+    let rows = g.rows
+    if cols == 0 || rows == 0 { return }
+    let width = std.num.min<u64>(a.cols, cols)
+    let height = std.num.min<u64>(a.rows, rows)
+    fill_bg(mut g, 0, 0, width, height, p.bg)
+
+    let sw = effective_sidebar_w(a)
+    if sw > 0 {
+        paint_sidebar(mut g, a, sw, height)
+        let r: u64 = 0
+        while r < height {
+            put_ch(mut g, sw, r, "│", sty(p.border, if r == 0 { p.sidebar_bg } else { p.bg }))
+            r += 1
+        }
+    }
+    let ex = editor_origin_x(a)
+    paint_trail(mut g, a, ex, height)
+    paint_editor(mut g, a, ex, height)
+
+    if height > 0 {
+        paint_ribbon(mut g, a, width, height - 1)
+    }
+    if a.lens_open {
+        paint_lens(mut g, a, width, height)
+    }
+    if a.comp_open {
+        paint_completion_popup(mut g, a, width, height)
+    }
+    if a.hover_open && !a.comp_open {
+        paint_hover_box(mut g, a, width, height)
+    }
+    if a.cmd_open {
+        paint_command_palette_box(mut g, a, width, height)
+    }
+    place_cursor(mut g, a, ex, height)
+}
+
+priv fn paint_sidebar(mut g: terminal.Grid, a: App, sw: u64, height: u64) {
+    let p = a.palette.clone()
+    fill_bg(mut g, 0, 0, sw, height, p.sidebar_bg)
+    if height < 3 { return }
+
+    put_ch(mut g, 1, 0, "files", sty_bold(p.accent, p.sidebar_bg))
+    let badge = if a.sidebar_focus { "● focus" } else { "f2 hide" }
+    let hw = std.text.str_width(badge)
+    if sw > hw + 8 {
+        put_ch(mut g, sw - hw - 1, 0, badge, sty(if a.sidebar_focus { p.accent_soft } else { p.fg_faint }, p.sidebar_bg))
+    }
+
+    if a.side_prompt_mode != 0 {
+        fill_bg(mut g, 0, 1, sw, 1, p.header_bg)
+        let prefix = if a.side_prompt_mode == 1 { "new:" } else { "ren:" }
+        put_ch(mut g, 1, 1, prefix, sty(p.accent, p.header_bg))
+        let avail = if sw > 6 { sw - 6 } else { 1 }
+        let _ = terminal.put_str_clipped(mut g, 5, 1, avail, a.side_prompt, sty(p.fg, p.header_bg))
+        let pw = std.text.str_width(a.side_prompt)
+        let cx = std.num.min<u64>(sw - 2, 5 + pw)
+        put_ch(mut g, cx, 1, "▏", sty(p.accent, p.header_bg))
+    } else if a.sidebar_focus || a.sidebar.filter.len() > 0 {
+        fill_bg(mut g, 0, 1, sw, 1, p.header_bg)
+        put_ch(mut g, 1, 1, "/", sty(p.accent, p.header_bg))
+        let avail = if sw > 3 { sw - 3 } else { 1 }
+        let _ = terminal.put_str_clipped(mut g, 2, 1, avail, a.sidebar.filter, sty(p.fg, p.header_bg))
+        if a.sidebar_focus {
+            let fw = std.text.str_width(a.sidebar.filter)
+            let cx = std.num.min<u64>(sw - 2, 2 + fw)
+            put_ch(mut g, cx, 1, "▏", sty(p.accent, p.header_bg))
+        }
+    } else {
+        put_ch(mut g, 2, 1, "EXPLORER", sty_bold(p.fg_dim, p.sidebar_bg))
+        put_ch(mut g, sw - 6, 1, "ctrl+o", sty(p.fg_faint, p.sidebar_bg))
+    }
+    if a.side_delete_armed && sw > 16 {
+        let msg = "del again?"
+        put_ch(mut g, sw - std.text.str_width(msg) - 1, 1, msg, sty_bold(p.danger, p.header_bg))
+    }
+
+    let body_h = height - 3
+    let s = a.sidebar
+    let max_rows = s.rows.len()
+    let r: u64 = 0
+    while r < body_h {
+        let idx = s.scroll + r
+        let sy = 2 + r
+        if idx < max_rows {
+            let row = s.rows[idx]
+            let is_active_buf = is_active_buffer_path(a, row.path)
+            let is_armed = a.side_delete_armed && a.sidebar_focus && idx == s.sel
+            let row_bg = if a.sidebar_focus && idx == s.sel { p.sidebar_sel_bg } else if is_active_buf { p.sidebar_active_bg } else { p.sidebar_bg }
+            fill_bg(mut g, 0, sy, sw, 1, row_bg)
+
+            if a.sidebar_focus && idx == s.sel {
+                put_ch(mut g, 0, sy, "▎", sty(if is_armed { p.danger } else { p.accent }, row_bg))
+            } else if is_active_buf {
+                put_ch(mut g, 0, sy, "▎", sty(p.accent_soft, row_bg))
+            }
+
+            let indent = std.num.min<u64>(row.depth, 7) * 2
+            let x: u64 = 1 + indent
+            let label = row.name
+            let tx: u64 = if x + 2 < sw { x + 2 } else { x + 1 }
+            if row.is_dir {
+                put_ch(mut g, x, sy, folder_icon(row.expanded), sty(if is_armed { p.danger } else { p.brass }, row_bg))
+            } else {
+                let ic = file_icon_info(label)
+                put_ch(mut g, x, sy, ic.0, sty(if is_armed { p.warning } else { terminal.hex_color(ic.1) }, row_bg))
+            }
+            if tx < sw - 2 {
+                let fg = if is_armed { p.warning } else if row.is_dir { p.fg } else { p.fg }
+                let _ = terminal.put_str_clipped(mut g, tx, sy, sw - 2 - tx, label, sty(fg, row_bg))
+            }
+            if row_matches_dirty_buffer(a, row.path) {
+                put_ch(mut g, sw - 2, sy, "●", sty(p.accent, row_bg))
+            }
+        } else {
+            if s.filter.len() > 0 && r == 0 {
+                let _ = terminal.put_str_clipped(mut g, 2, sy, sw - 4, "no matches", sty_italic(p.fg_faint, p.sidebar_bg))
+            }
+        }
+        r += 1
+    }
+}
+
+priv fn is_active_buffer_path(a: App, path: str) -> bool {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return false }
+    a.buffers[a.active].path == path
+}
+
+priv fn row_matches_dirty_buffer(a: App, path: str) -> bool {
+    let i: u64 = 0
+    while i < a.buffers.len() {
+        if a.buffers[i].path == path {
+            return a.buffers[i].dirty_cache
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn paint_trail(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
+    if height == 0 { return }
+    let p = a.palette.clone()
+    fill_bg(mut g, ex, 0, g.cols - ex, 1, p.trail_bg)
+    put_ch(mut g, ex + 1, 0, "gruv", sty_bold(p.accent, p.trail_bg))
+    put_ch(mut g, ex + 6, 0, "›", sty(p.fg_dim, p.trail_bg))
+
+    let x: u64 = ex + 8
+    let i: u64 = 0
+    while i < a.buffers.len() {
+        let b = a.buffers[i]
+        let nm = b.display_name()
+        let is_act = i == a.active
+        let bg = if is_act { p.active_pill_bg } else { p.trail_bg }
+        let w = std.text.str_width(nm)
+        let pw = trail_pill_width(w, b.dirty_cache)
+        if x + pw < g.cols {
+            fill_bg(mut g, x, 0, pw - 1, 1, bg)
+            let ic = file_icon_info(nm)
+            put_ch(mut g, x + 1, 0, ic.0, sty(terminal.hex_color(ic.1), bg))
+            let name_x = x + 3
+            let _ = terminal.put_str_clipped(mut g, name_x, 0, w + 1, nm, sty(if is_act { p.fg } else { p.fg_muted }, bg))
+            if b.dirty_cache {
+                put_ch(mut g, name_x + w + 1, 0, "●", sty(p.accent, bg))
+            }
+            x += pw
+        } else {
+            break
+        }
+        i += 1
+    }
+}
+
+priv fn caret_indent_width(b: Buffer, li: u64) -> u64 {
+    let text = b.doc.text()
+    let (ls, le) = b.line_bounds(li)
+    let w: u64 = 0
+    let i = ls
+    while i < le {
+        let c = text.byte(i)
+        if c == ' ' { w += 1 } else if c == '\t' { w = (w / 4 + 1) * 4 } else { break }
+        i += 1
+    }
+    w
+}
+
+priv fn line_has_code(b: Buffer, li: u64) -> bool {
+    let text = b.doc.text()
+    let (ls, le) = b.line_bounds(li)
+    if le <= ls { return false }
+    let i = ls
+    while i < le {
+        let c = text.byte(i)
+        if c != ' ' && c != '\t' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn scope_rail_range(b: Buffer, caret_li: u64) -> (bool, u64, u64) {
+    if !line_has_code(b, caret_li) { return (false, 0, 0) }
+    let ci = caret_indent_width(b, caret_li)
+    if ci == 0 { return (false, 0, 0) }
+    let n = b.line_count()
+    let top = caret_li
+    let k = caret_li
+    while k > 0 {
+        k -= 1
+        let (ls, le) = b.line_bounds(k)
+        if le > ls && caret_indent_width(b, k) < ci {
+            top = k
+            break
+        }
+    }
+    let start_line = if top < caret_li { top + 1 } else { 0 }
+    let end_line = caret_li
+    let m = caret_li + 1
+    while m < n {
+        let (ls, le) = b.line_bounds(m)
+        if le > ls && caret_indent_width(b, m) < ci {
+            end_line = m - 1
+            break
+        }
+        end_line = m
+        m += 1
+    }
+    if end_line >= start_line { (true, start_line, end_line) } else { (false, 0, 0) }
+}
+
+priv fn lower_byte(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn line_match_ranges(line: str, query: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if query.is_empty() { return out }
+    let lb: [u8] = line
+    let qb: [u8] = query
+    let ql = qb.len()
+    let i: u64 = 0
+    while i + ql <= lb.len() {
+        let k: u64 = 0
+        while k < ql && lower_byte(lb[i + k]) == lower_byte(qb[k]) { k += 1 }
+        if k == ql {
+            out.push((i, i + ql))
+            i += ql
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn byte_in_ranges(bi: u64, ranges: Vec<(u64, u64)>) -> bool {
+    for r in ranges {
+        if bi >= r.0 && bi < r.1 { return true }
+    }
+    false
+}
+
+priv fn paint_editor(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
+    if height < 2 { return }
+    let p = a.palette.clone()
+    let code_x = ex + 10
+    let view_h = code_view_h(a)
+    let view_w = code_view_w(a)
+
+    fill_bg(mut g, ex, 1, g.cols - ex, 1, p.bg)
+    if !a.buffers.is_empty() && a.active < a.buffers.len() {
+        let b = a.buffers[a.active]
+        let breadcrumb = rel_dir_of(a.sidebar.root, b.path)
+        let _ = terminal.put_str_clipped(mut g, code_x, 1, view_w, breadcrumb, sty(p.fg_faint, p.bg))
+    }
+
+    if a.buffers.is_empty() {
+        put_ch(mut g, code_x, 3, "gruv", sty_bold(p.accent, p.bg))
+        put_ch(mut g, code_x, 5, "ctrl+o / alt+e  files sidebar", sty(p.fg_muted, p.bg))
+        put_ch(mut g, code_x, 6, "ctrl+p  open file     ctrl+q  quit", sty(p.fg_faint, p.bg))
+        return
+    }
+
+    let i = a.active
+    let b = a.buffers[i]
+    let text = b.doc.text()
+    let nlines = b.line_count()
+    let caret_li = b.line_of(b.caret)
+    let (has_rail, rail_top, rail_bot) = scope_rail_range(b, caret_li)
+    let sel_s = b.sel_start()
+    let sel_e = b.sel_end()
+
+    let ghost_on = a.thumb_active && !a.sidebar_focus
+    let gpair: (u64, u64) = if ghost_on {
+        let (s, e, _) = next_widen_target(b)
+        (s, e)
+    } else { (0, 0) }
+    let gs = gpair.0
+    let ge = gpair.1
+    let ghost_li1 = if gs < text.len() { b.line_of(gs) } else { 0 }
+    let ghost_li2 = if ge > gs { b.line_of(ge - 1) } else { ghost_li1 }
+    let has_ghost = ghost_on && !(gs == sel_s && ge == sel_e)
+
+    let find_q = if a.find_open { a.find_query } else { a.last_find_query }
+    let do_find = (a.find_open || a.highlight_matches) && !find_q.is_empty() && !a.sidebar_focus
+    let diag_opt = a.diagnostics.get_view(b.path)
+
+    let vh = std.num.min<u64>(view_h, height - 2)
+    let v: u64 = 0
+    while v < vh {
+        let sy = 2 + v
+        let li = b.scroll_y + v
+        fill_bg(mut g, ex, sy, g.cols - ex, 1, p.bg)
+        if li < nlines {
+            let is_caret_line = li == caret_li
+            let row_bg = if is_caret_line { p.cursor_line_bg } else { p.bg }
+            fill_bg(mut g, ex, sy, g.cols - ex, 1, row_bg)
+
+            if is_caret_line {
+                put_ch(mut g, ex + 2, sy, "•", sty(p.accent, row_bg))
+            }
+            let num = "${li + 1}"
+            let nw = std.text.str_width(num)
+            let nx = ex + 7 - std.num.min<u64>(3, nw)
+            let _ = terminal.put_str_clipped(mut g, nx, sy, 4, num, sty(if is_caret_line { p.line_no_active } else { p.line_no }, row_bg))
+
+            if has_rail && li >= rail_top && li <= rail_bot {
+                put_ch(mut g, ex + 8, sy, if is_caret_line { "├" } else { "│" }, sty(if is_caret_line { p.scope_rail_hot } else { p.scope_rail }, row_bg))
+            }
+
+            if has_ghost {
+                if li == ghost_li1 {
+                    put_ch(mut g, ex + 9, sy, "╭", sty(p.accent_soft, row_bg))
+                } else if li == ghost_li2 {
+                    put_ch(mut g, ex + 9, sy, "╰", sty(p.accent_soft, row_bg))
+                }
+            }
+
+            let (ls, le) = b.line_bounds(li)
+            let line = text[ls..le]
+            let spans: Vec<syntax.Span> = []
+            if le > ls { b.lex_line_spans(li, line, mut spans) }
+            let ranges = if do_find { line_match_ranges(line, find_q) } else { Vec.new<(u64, u64)>() }
+            paint_spans_range(mut g, p, spans, line, code_x, view_w, b.scroll_x, sy, row_bg, sel_s, sel_e, ls, le, ranges, p.find_match_bg)
+            if diag_opt is .Some(dl) {
+                let has_any = diag_flag_line(dl, li)
+                if has_any { put_ch(mut g, ex + 1, sy, "●", sty(p.danger, row_bg)) }
+                for d in dl {
+                    if d.line == li {
+                        let lw = line_approx_vx_width(line)
+                        let start_vx = if lw > b.scroll_x { lw - b.scroll_x } else { 0 }
+                        let dx = code_x + start_vx + 2
+                        let right_edge = code_x + view_w
+                        if dx + 4 < right_edge {
+                            let msg = "▸ ${d.message}"
+                            let mcol = if d.severity == 1 { p.danger } else { p.warning }
+                            let _ = terminal.put_str_clipped(mut g, dx, sy, right_edge - dx, msg, sty_italic(mcol, row_bg))
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        v += 1
+    }
+}
+
+priv fn paint_spans_range(mut g: terminal.Grid, p: Palette, spans: [syntax.Span], line: str, code_x: u64, view_w: u64, scroll_x: u64, sy: u64, row_bg: terminal.Color, sel_s: u64, sel_e: u64, ls: u64, le: u64, ranges: Vec<(u64, u64)>, find_bg: terminal.Color) {
+    let vx: u64 = 0
+    for sp in spans {
+        let s_end = std.num.min<u64>(sp.end, line.len())
+        let s_start = sp.start
+        if s_end <= s_start { continue }
+        let style_fg = tone_style_in(p, sp.tone, row_bg).fg
+        let bi = s_start
+        while bi < s_end {
+            let nb = ui.doc.boundary(line, bi + 1, .After)
+            let hi = if nb > s_end { s_end } else { nb }
+            if hi <= bi { break }
+            let sub = line[bi..hi]
+            let is_tab = line.byte(bi) == '\t'
+            let cw = if is_tab { (vx / 4 + 1) * 4 - vx } else { std.text.str_width(sub) }
+            let pos0 = ls + bi
+            let in_sel = pos0 >= sel_s && pos0 < sel_e
+            let in_find = !in_sel && byte_in_ranges(bi, ranges)
+            let cell_bg = if in_sel { p.selection_bg } else if in_find { find_bg } else { row_bg }
+            let screen_vx = if vx >= scroll_x { vx - scroll_x } else { 0 }
+            let visible = (vx + cw > scroll_x) && screen_vx < view_w
+            if visible {
+                let sx = code_x + screen_vx
+                let draw_w = std.num.min<u64>(cw, view_w - screen_vx)
+                if is_tab {
+                    fill_bg(mut g, sx, sy, draw_w, 1, cell_bg)
+                } else {
+                    let st = sty(style_fg, cell_bg)
+                    let _ = terminal.put_str_clipped(mut g, sx, sy, draw_w, sub, st)
+                }
+            }
+            vx += cw
+            bi = hi
+        }
+    }
+    if sel_e > le && sel_s <= le {
+        let screen_vx = if vx >= scroll_x { vx - scroll_x } else { 0 }
+        if screen_vx < view_w {
+            fill_bg(mut g, code_x + screen_vx, sy, 1, 1, p.selection_bg)
+        }
+    }
+}
+
+priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
+    let p = a.palette.clone()
+    fill_bg(mut g, 0, ry, width, 1, p.ribbon_bg)
+    if width < 4 { return }
+
+    if a.side_prompt_mode != 0 {
+        let label = if a.side_prompt_mode == 1 { "new file: " } else { "rename: " }
+        put_ch(mut g, 1, ry, label, sty_bold(p.accent, p.ribbon_bg))
+        let lx = 1 + std.text.str_width(label)
+        let avail = if width > lx + 34 { width - lx - 34 } else { 10 }
+        let _ = terminal.put_str_clipped(mut g, lx, ry, avail, a.side_prompt, sty(p.fg, p.header_bg))
+        let pw = std.text.str_width(a.side_prompt)
+        let cx = lx + std.num.min<u64>(avail, pw)
+        put_ch(mut g, cx, ry, "▏", sty(p.accent, p.header_bg))
+        let hint = "Enter create  Esc cancel"
+        let hw = std.text.str_width(hint)
+        if width > hw + 3 {
+            let _ = terminal.put_str_clipped(mut g, width - hw - 2, ry, hw, hint, sty(p.fg_muted, p.ribbon_bg))
+        }
+        return
+    }
+
+    if a.sidebar_focus && a.sidebar.visible {
+        put_ch(mut g, 1, ry, "files", sty_bold(p.accent, p.ribbon_bg))
+        let hints = "enter open  ctrl+n new  f4 rename  del delete  ctrl+o/esc code"
+        let _ = terminal.put_str_clipped(mut g, 7, ry, width.saturating_sub(8), hints, sty(p.fg_muted, p.ribbon_bg))
+        paint_ribbon_status(mut g, a, width, ry)
+        return
+    }
+
+    if a.cmd_open {
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "command palette:  type to filter  ↑↓ select  Enter run  Esc cancel", sty(p.accent_soft, p.ribbon_bg))
+        return
+    }
+    if a.lens_open {
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "open file lens:  type to search project  ↑↓ select  Enter open  Esc cancel", sty(p.accent_soft, p.ribbon_bg))
+        return
+    }
+    if a.comp_open {
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "intellisense:  type to narrow  ↑↓ select  Tab/Enter accept  Esc dismiss", sty(p.accent_soft, p.ribbon_bg))
+        return
+    }
+
+    if a.find_open {
+        let fg = p.fg
+        let x: u64 = 1
+        put_ch(mut g, x, ry, "find: ", sty_bold(p.accent, p.ribbon_bg))
+        x += 6
+        let qw = std.text.str_width(a.find_query)
+        let max_qw = width / 3
+        let qdraw: str = if qw > max_qw { a.find_query[(a.find_query.len() - max_qw)..a.find_query.len()].clone() } else { a.find_query.clone() }
+        let qdw = std.text.str_width(qdraw)
+        let _ = terminal.put_str_clipped(mut g, x, ry, qdw + 1, qdraw, sty(fg, if !a.find_replace_mode { p.header_bg } else { p.ribbon_bg }))
+        if !a.find_replace_mode { put_ch(mut g, x + qdw, ry, "▏", sty(p.accent, p.header_bg)) }
+        x += qdw + 2
+
+        put_ch(mut g, x, ry, "replace: ", sty(if a.find_replace_mode { p.accent } else { p.fg_dim }, p.ribbon_bg))
+        x += 9
+        let rw = std.text.str_width(a.find_replace)
+        let max_rw = width / 4
+        let rdraw: str = if rw > max_rw { a.find_replace[(a.find_replace.len() - max_rw)..a.find_replace.len()].clone() } else { a.find_replace.clone() }
+        let rdw = std.text.str_width(rdraw)
+        if x + rdw < width - 2 {
+            let _ = terminal.put_str_clipped(mut g, x, ry, rdw + 1, rdraw, sty(fg, if a.find_replace_mode { p.header_bg } else { p.ribbon_bg }))
+            if a.find_replace_mode { put_ch(mut g, x + rdw, ry, "▏", sty(p.accent, p.header_bg)) }
+        }
+        paint_ribbon_status(mut g, a, width, ry)
+        return
+    }
+
+    if a.rename_open {
+        let msg = "rename ${a.rename_old} → ${a.rename_buf}▏    (Enter replace in file, Esc cancel)"
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, msg, sty(p.accent_soft, p.ribbon_bg))
+        return
+    }
+
+    if !a.buffers.is_empty() && a.active < a.buffers.len() {
+        let b = a.buffers[a.active]
+        let line_no = b.line_of(b.caret) + 1
+        let col_no = b.caret_view_x() + 1
+        let pos_label = "${line_no}:${col_no}"
+        let nm = b.display_name()
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width / 2, nm, sty(p.fg_muted, p.ribbon_bg))
+        let nx = 3 + std.text.str_width(nm)
+        if nx < width / 2 {
+            put_ch(mut g, nx, ry, pos_label, sty(p.fg, p.ribbon_bg))
+        }
+        let hints = if a.thumb_active {
+            "alt+w more  alt+s shrink  alt+d cut  alt+c change  alt+y yank  alt+p paste"
+        } else {
+            "f1 palette  ctrl+space complete  ctrl+k docs  ctrl+f find  ctrl+o files"
+        }
+        let hx = nx + std.text.str_width(pos_label) + 4
+        let hw = std.text.str_width(hints)
+        if hx + hw < width && a.status.len() == 0 {
+            let _ = terminal.put_str_clipped(mut g, hx, ry, width - hx, hints, sty(p.fg_dim, p.ribbon_bg))
+        }
+    } else {
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "ctrl+o files   ctrl+p open file   ctrl+q quit", sty(p.fg_muted, p.ribbon_bg))
+    }
+    paint_ribbon_status(mut g, a, width, ry)
+}
+
+priv fn paint_ribbon_status(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
+    let p = a.palette.clone()
+    if a.status.len() > 0 {
+        let sw = std.text.str_width(a.status)
+        if sw + 2 < width {
+            let is_warn = a.status.contains("unsaved") || a.status.contains("failed") || a.status.contains("cannot") || a.status.contains("permanently") || a.status.contains("no matches") || a.status.contains("not empty") || a.status.contains("again")
+            let sfg = if is_warn { p.warning } else { p.sage }
+            fill_bg(mut g, width - sw - 1, ry, sw + 1, 1, p.ribbon_bg)
+            let _ = terminal.put_str_clipped(mut g, width - sw - 1, ry, sw, a.status, sty_bold(sfg, p.ribbon_bg))
+        }
+    } else if !a.lsp_status.is_empty() {
+        let lw = std.text.str_width(a.lsp_status)
+        if lw + 2 < width {
+            let _ = terminal.put_str_clipped(mut g, width - lw - 1, ry, lw, a.lsp_status, sty(p.fg_dim, p.ribbon_bg))
+        }
+    } else if !a.buffers.is_empty() && a.active < a.buffers.len() && !a.sidebar_focus {
+        let ind = "${a.buffers[a.active].indent} sp"
+        let iw = std.text.str_width(ind)
+        if iw + 2 < width {
+            let _ = terminal.put_str_clipped(mut g, width - iw - 1, ry, iw, ind, sty(p.fg_dim, p.ribbon_bg))
+        }
+    }
+}
+
+priv fn paint_lens(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    if cols < 20 || rows < 8 { return }
+    let p = a.palette.clone()
+    let bw = std.num.min<u64>(76, cols - 6)
+    let bh = std.num.min<u64>(14, rows - 4)
+    if bw < 12 || bh < 6 { return }
+    let bx = (cols - bw) / 2
+    let by = 2
+
+    fill_bg(mut g, bx, by, bw, bh, p.lens_bg)
+    // Border frame
+    put_ch(mut g, bx, by, "╭", sty(p.border_bright, p.lens_bg))
+    put_ch(mut g, bx + bw - 1, by, "╮", sty(p.border_bright, p.lens_bg))
+    put_ch(mut g, bx, by + bh - 1, "╰", sty(p.border_bright, p.lens_bg))
+    put_ch(mut g, bx + bw - 1, by + bh - 1, "╯", sty(p.border_bright, p.lens_bg))
+    let ix: u64 = 1
+    while ix + 1 < bw {
+        put_ch(mut g, bx + ix, by, "─", sty(p.border, p.lens_bg))
+        put_ch(mut g, bx + ix, by + bh - 1, "─", sty(p.border, p.lens_bg))
+        ix += 1
+    }
+    let r: u64 = 1
+    while r + 1 < bh {
+        put_ch(mut g, bx, by + r, "│", sty(p.border_bright, p.lens_bg))
+        put_ch(mut g, bx + bw - 1, by + r, "│", sty(p.border_bright, p.lens_bg))
+        r += 1
+    }
+    put_ch(mut g, bx + 3, by, " open file ", sty_bold(p.accent, p.lens_bg))
+
+    // Input row 1
+    put_ch(mut g, bx + 2, by + 1, "> ", sty(p.accent, p.lens_bg))
+    let _ = terminal.put_str_clipped(mut g, bx + 4, by + 1, bw - 7, a.lens_query, sty(p.fg, p.lens_bg))
+    let qw = std.text.str_width(a.lens_query)
+    let qcx = std.num.min<u64>(bw - 4, 4 + qw)
+    put_ch(mut g, bx + qcx, by + 1, "▏", sty(p.accent, p.lens_bg))
+
+    let list_rows = bh - 4
+    let rr: u64 = 0
+    while rr < list_rows {
+        let idx = a.lens_scroll + rr
+        let yy = by + 3 + rr
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
+        if idx < a.lens_rows.len() {
+            let is_sel = idx == a.lens_sel
+            let row_bg = if is_sel { p.sidebar_sel_bg } else { p.lens_bg }
+            fill_bg(mut g, bx + 1, yy, bw - 2, 1, row_bg)
+            if is_sel { put_ch(mut g, bx + 1, yy, "▎", sty(p.accent, row_bg)) }
+            let nm = a.lens_rows[idx].name
+            let ic = file_icon_info(nm)
+            put_ch(mut g, bx + 2, yy, ic.0, sty(terminal.hex_color(ic.1), row_bg))
+            let _ = terminal.put_str_clipped(mut g, bx + 4, yy, bw - 7, nm, sty(if is_sel { p.fg } else { p.fg_muted }, row_bg))
+        } else if rr == 0 {
+            let _ = terminal.put_str_clipped(mut g, bx + 3, yy, bw - 6, "no matching files", sty_italic(p.fg_faint, p.lens_bg))
+        }
+        rr += 1
+    }
+    let foot = "${a.lens_rows.len()} files · esc"
+    let fw = std.text.str_width(foot)
+    if fw + 2 < bw {
+        let _ = terminal.put_str_clipped(mut g, bx + bw - fw - 2, by + bh - 1, fw, foot, sty(p.fg_faint, p.lens_bg))
+    }
+}
+
+priv fn place_cursor(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
+    if height < 2 { return }
+    let width = std.num.min<u64>(a.cols, g.cols)
+    if a.cmd_open && width >= 20 {
+        let geom = palette_box_geom(width, height)
+        let qw = std.text.str_width(a.cmd_query)
+        terminal.set_cursor(mut g, geom.0 + std.num.min<u64>(geom.2 - 5, 4 + qw), geom.1 + 1, true)
+        return
+    }
+    if a.lens_open && width >= 20 {
+        let bw = std.num.min<u64>(76, width - 6)
+        let bx = (width - bw) / 2
+        let qw = std.text.str_width(a.lens_query)
+        terminal.set_cursor(mut g, bx + std.num.min<u64>(bw - 4, 4 + qw), 3, true)
+        return
+    }
+    if a.find_open && !a.sidebar_focus {
+        let qw = std.text.str_width(a.find_query)
+        let rw = std.text.str_width(a.find_replace)
+        if a.find_replace_mode {
+            terminal.set_cursor(mut g, std.num.min<u64>(width - 1, 16 + std.num.min<u64>(qw, width / 3) + rw), height - 1, true)
+        } else {
+            terminal.set_cursor(mut g, std.num.min<u64>(width - 1, 7 + std.num.min<u64>(qw, width / 3)), height - 1, true)
+        }
+        return
+    }
+    if a.rename_open {
+        let rw = std.text.str_width(a.rename_buf)
+        let ow = std.text.str_width(a.rename_old)
+        terminal.set_cursor(mut g, std.num.min<u64>(width - 1, 10 + ow + rw), height - 1, true)
+        return
+    }
+    if a.side_prompt_mode != 0 {
+        let sw = effective_sidebar_w(a)
+        if a.sidebar_focus && a.sidebar.visible && sw > 0 {
+            let pw = std.text.str_width(a.side_prompt)
+            terminal.set_cursor(mut g, std.num.min<u64>(sw - 2, 5 + pw), 1, true)
+        } else {
+            let lx: u64 = if a.side_prompt_mode == 1 { 11 } else { 9 }
+            let pw = std.text.str_width(a.side_prompt)
+            terminal.set_cursor(mut g, std.num.min<u64>(width - 1, lx + pw), height - 1, true)
+        }
+        return
+    }
+    if a.sidebar_focus && a.sidebar.visible {
+        let sw = effective_sidebar_w(a)
+        if false {
+            let fw = std.text.str_width(a.sidebar.filter)
+            terminal.set_cursor(mut g, std.num.min<u64>(sw - 2, 2 + fw), 1, true)
+        }
+        return
+    }
+    if a.buffers.is_empty() || a.active >= a.buffers.len() {
+        terminal.set_cursor(mut g, ex + 10, 3, true)
+        return
+    }
+    let b = a.buffers[a.active]
+    let li = b.line_of(b.caret)
+    if li < b.scroll_y || li >= b.scroll_y + code_view_h(a) { return }
+    let vx = b.caret_view_x()
+    if vx < b.scroll_x || vx >= b.scroll_x + code_view_w(a) { return }
+    terminal.set_cursor(mut g, code_origin_x(a) + (vx - b.scroll_x), 2 + (li - b.scroll_y), true)
+}
+
+fn diag_flag_line(list: Vec<DiagEntry>, li: u64) -> bool {
+    for d in list { if d.line == li { return true } }
+    false
+}
+
+fn line_approx_vx_width(line: str) -> u64 {
+    let vx: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '\t' {
+            vx = (vx / 4 + 1) * 4
+            i += 1
+        } else {
+            let l = utf8_char_len_local(b)
+            let s = line[i..std.num.min<u64>(line.len(), i + l)]
+            vx += std.text.str_width(s)
+            i += l
+        }
+    }
+    vx
+}
+
+fn utf8_char_len_local(b0: u8) -> u64 {
+    if b0 < 0x80u8 { return 1 }
+    if b0 < 0xE0u8 { return 2 }
+    if b0 < 0xF0u8 { return 3 }
+    4
+}
+
+fn draw_float_box(mut g: terminal.Grid, p: Palette, bx: u64, by: u64, bw: u64, bh: u64, title: str) {
+    fill_bg(mut g, bx, by, bw, bh, p.lens_bg)
+    put_ch(mut g, bx, by, "╭", sty(p.border_bright, p.lens_bg))
+    put_ch(mut g, bx + bw - 1, by, "╮", sty(p.border_bright, p.lens_bg))
+    put_ch(mut g, bx, by + bh - 1, "╰", sty(p.border_bright, p.lens_bg))
+    put_ch(mut g, bx + bw - 1, by + bh - 1, "╯", sty(p.border_bright, p.lens_bg))
+    for i in 1..bw - 1 {
+        put_ch(mut g, bx + i, by, "─", sty(p.border, p.lens_bg))
+        put_ch(mut g, bx + i, by + bh - 1, "─", sty(p.border, p.lens_bg))
+    }
+    for r in 1..bh - 1 {
+        put_ch(mut g, bx, by + r, "│", sty(p.border_bright, p.lens_bg))
+        put_ch(mut g, bx + bw - 1, by + r, "│", sty(p.border_bright, p.lens_bg))
+    }
+    if !title.is_empty() {
+        let _ = terminal.put_str_clipped(mut g, bx + 2, by, bw - 4, title, sty_bold(p.accent, p.lens_bg))
+    }
+}
+
+fn comp_kind_glyph(kind: u64) -> str {
+    if kind == 2 || kind == 3 { return "ƒ" }
+    if kind == 5 || kind == 22 || kind == 23 { return "◇" }
+    if kind == 10 { return "p" }
+    if kind == 14 { return "k" }
+    if kind == 15 { return "▣" }
+    "v"
+}
+
+fn paint_completion_popup(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    let p = a.palette.clone()
+    if a.comp_items.is_empty() { return }
+    let geom = comp_popup_geom(a)
+    let bx = geom.0
+    let by = geom.1
+    let bw = std.num.min<u64>(geom.2, if cols > bx { cols - bx } else { 0 })
+    let bh = std.num.min<u64>(geom.3, if rows > by { rows - by } else { 0 })
+    if bw < 12 || bh < 3 { return }
+    draw_float_box(mut g, p, bx, by, bw, bh, " intellisense ")
+    let max_rows = bh - 2
+    for r in 0..max_rows {
+        let idx = a.comp_scroll + r
+        let yy = by + 1 + r
+        let sel = idx == a.comp_sel
+        let rbg = if sel { p.sidebar_sel_bg } else { p.lens_bg }
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, rbg)
+        if idx >= a.comp_items.len() { continue }
+        let it = a.comp_items[idx]
+        if sel { put_ch(mut g, bx, yy, "▎", sty(p.accent, rbg)) }
+        put_ch(mut g, bx + 2, yy, comp_kind_glyph(it.kind), sty(if sel { p.accent } else { p.accent_soft }, rbg))
+        let label_max = if it.detail.len() > 0 { bw / 2 } else { bw - 6 }
+        let _ = terminal.put_str_clipped(mut g, bx + 4, yy, label_max, it.label, sty(if sel { p.fg } else { p.fg_muted }, rbg))
+        if !it.detail.is_empty() && bw > 18 {
+            let dw = std.text.str_width(it.detail)
+            let avail = bw / 2 - 2
+            let draw_w = std.num.min<u64>(dw, avail)
+            if draw_w > 0 {
+                let _ = terminal.put_str_clipped(mut g, bx + bw - draw_w - 2, yy, draw_w, it.detail, sty(p.fg_faint, rbg))
+            }
+        }
+    }
+}
+
+fn paint_hover_box(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    let p = a.palette.clone()
+    if a.hover_text.is_empty() || a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let lines = a.hover_text.lines()
+    let nlines = std.num.min<u64>(lines.len(), 8)
+    if nlines == 0 { return }
+    let bw = hover_box_width(lines, nlines)
+    let bh = nlines + 2
+    let b = a.buffers[a.active]
+    let li = b.line_of(b.caret)
+    let sy = 2 + if li >= b.scroll_y { li - b.scroll_y } else { 0 }
+    let vx = b.caret_view_x()
+    let sx = code_origin_x(a) + (if vx >= b.scroll_x { vx - b.scroll_x } else { 0 })
+    let max_bx = if cols > bw + 1 { cols - bw - 1 } else { 0 }
+    let bx = std.num.min<u64>(std.num.max<u64>(code_origin_x(a), sx), max_bx)
+    let by = if sy > bh + 1 { sy - bh } else if sy + 1 + bh < rows { sy + 1 } else { 2 }
+    draw_float_box(mut g, p, bx, by, bw, bh, " lsp hover · esc ")
+    for r in 0..nlines {
+        let yy = by + 1 + r
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
+        let _ = terminal.put_str_clipped(mut g, bx + 2, yy, bw - 4, lines[r], sty(p.fg, p.lens_bg))
+    }
+}
+
+fn hover_box_width(lines: Vec<str>, nlines: u64) -> u64 {
+    let mw: u64 = 20
+    for r in 0..nlines {
+        let lw = std.text.str_width(lines[r]) + 4
+        if lw > mw { mw = lw }
+    }
+    let cap = 74
+    if mw > cap { cap } else { mw }
+}
+
+fn paint_command_palette_box(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    let p = a.palette.clone()
+    if cols < 20 || rows < 8 { return }
+    let geom = palette_box_geom(cols, rows)
+    let bx = geom.0
+    let by = geom.1
+    let bw = geom.2
+    let bh = std.num.min<u64>(geom.3, palette_visible_count(a, cols, rows) + 4)
+    if bw < 16 || bh < 5 { return }
+    draw_float_box(mut g, p, bx, by, bw, bh, " command palette ")
+
+    put_ch(mut g, bx + 2, by + 1, "> ", sty(p.accent, p.lens_bg))
+    let _ = terminal.put_str_clipped(mut g, bx + 4, by + 1, bw - 7, a.cmd_query, sty(p.fg, p.lens_bg))
+    let qw = std.text.str_width(a.cmd_query)
+    let qcx = std.num.min<u64>(bw - 4, 4 + qw)
+    put_ch(mut g, bx + qcx, by + 1, "▏", sty(p.accent, p.lens_bg))
+
+    let max_vis = bh - 4
+    for r in 0..max_vis {
+        let idx = a.cmd_scroll + r
+        let yy = by + 3 + r
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
+        if idx >= a.cmd_items.len() { continue }
+        let item = a.cmd_items[idx]
+        let sel = idx == a.cmd_sel
+        let rbg = if sel { p.sidebar_sel_bg } else { p.lens_bg }
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, rbg)
+        if sel { put_ch(mut g, bx + 1, yy, "▎", sty(p.accent, rbg)) }
+        let tag = "[${item.group}]"
+        let _ = terminal.put_str_clipped(mut g, bx + 3, yy, 8, tag, sty(if sel { p.accent } else { p.accent_soft }, rbg))
+        let title_x = bx + 13
+        let hw = std.text.str_width(item.hint)
+        let hint_w = if hw < bw / 4 { hw } else { bw / 4 }
+        let title_w = if title_x + hint_w + 4 < bx + bw { bx + bw - title_x - hint_w - 4 } else { bw - 14 }
+        let _ = terminal.put_str_clipped(mut g, title_x, yy, title_w, item.title, sty(if sel { p.fg } else { p.fg_muted }, rbg))
+        if hint_w > 0 {
+            let _ = terminal.put_str_clipped(mut g, bx + bw - hint_w - 2, yy, hint_w, item.hint, sty(p.fg_faint, rbg))
+        }
+    }
+    if a.cmd_items.is_empty() {
+        let _ = terminal.put_str_clipped(mut g, bx + 3, by + 3, bw - 6, "no matching commands", sty_italic(p.fg_faint, p.lens_bg))
+    }
+    let noun = if a.cmd_items.len() == 1 { "command" } else { "commands" }
+    let foot = " ${a.cmd_items.len()} ${noun} · enter run · esc "
+    let fw = std.text.str_width(foot)
+    if fw + 6 < bw {
+        let _ = terminal.put_str_clipped(mut g, bx + bw - fw - 3, by + bh - 1, fw, foot, sty(p.fg_faint, p.lens_bg))
+    }
+}
