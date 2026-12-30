@@ -177,7 +177,21 @@ priv fn restore_session(mut a: App, st: SessionState) needs { std.sys.Fs } {
     }
     let max_scroll = if a.sidebar.rows.len() > 1 { a.sidebar.rows.len() - 1 } else { 0 }
     a.sidebar.scroll = std.num.min<u64>(st.sidebar_scroll, max_scroll)
-    a.ensure_active_visible()
+    let vh = code_view_h(a)
+    let bi: u64 = 0
+    while bi < a.buffers.len() {
+        a.buffers[bi].clamp_scroll_y(vh)
+        bi += 1
+    }
+    if !a.buffers.is_empty() && a.active < a.buffers.len() && vh > 0 {
+        let li = a.buffers[a.active].line_of(a.buffers[a.active].caret)
+        let sy = a.buffers[a.active].scroll_y
+        let visible = li >= sy && li < sy + vh
+        a.buffers[a.active].free_scroll = !visible
+        if !a.buffers[a.active].free_scroll {
+            a.ensure_active_visible()
+        }
+    }
 }
 
 /// Loads saved theme/workspace from a specific file and enables saving to that path.

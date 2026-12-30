@@ -125,6 +125,7 @@ pub struct Buffer {
     pub keep_goal: bool = false
     pub scroll_y: u64 = 0
     pub scroll_x: u64 = 0
+    pub free_scroll: bool = false
     pub line_starts: Vec<u64> = []
     pub checkpoints: Vec<syntax.Lexer> = []
     pub lexed_upto: u64 = 1
@@ -511,8 +512,26 @@ pub fn Buffer.view_x_to_byte_off(b: Buffer, line_idx: u64, view_x: u64) -> u64 {
     b.byte_at_view_x(line_idx, view_x)
 }
 
+pub fn Buffer.clamp_scroll_y(mut b: Buffer, view_h: u64) {
+    b.sync_lines()
+    let nlines = b.line_starts.len()
+    let max_sy = if view_h > 0 && nlines > view_h { nlines - view_h } else { 0 }
+    if b.scroll_y > max_sy { b.scroll_y = max_sy }
+}
+
+/// Scrolls the viewport without moving the caret; reaches the first/last full page.
+pub fn Buffer.scroll_lines(mut b: Buffer, delta: i64, view_h: u64) {
+    b.sync_lines()
+    let nlines = b.line_starts.len()
+    let max_sy = if view_h > 0 && nlines > view_h { nlines - view_h } else { 0 }
+    let next = b.scroll_y.to_i64() + delta
+    b.scroll_y = if next < 0 { 0 } else if next > max_sy.to_i64() { max_sy } else { next.to_u64() }
+    b.free_scroll = true
+}
+
 pub fn Buffer.ensure_visible(mut b: Buffer, view_w: u64, view_h: u64) {
     if view_w == 0 || view_h == 0 { return }
+    b.free_scroll = false
     b.sync_lines()
     let text = b.doc.text()
     let li = b.line_of(b.caret)
@@ -522,9 +541,7 @@ pub fn Buffer.ensure_visible(mut b: Buffer, view_w: u64, view_h: u64) {
     let col = text_width_between(text, ls, b.caret)
     if col < b.scroll_x { b.scroll_x = col }
     if col >= b.scroll_x + view_w { b.scroll_x = col - view_w + 1 }
-    let nlines = b.line_starts.len()
-    let max_sy = if nlines > view_h { nlines - view_h } else { 0 }
-    if b.scroll_y > max_sy { b.scroll_y = max_sy }
+    b.clamp_scroll_y(view_h)
 }
 
 /// View column (0-based) of the caret within its line, using 4-cell tab stops.

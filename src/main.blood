@@ -21,7 +21,10 @@ pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.
     let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
     let args: Vec<str> = std.os.args()
     match parse_args(args) {
-        .Open { target } => run_editor(target, root),
+        .Open { target } => {
+            let launch = resolve_launch(target)
+            run_editor(launch.target, launch.root)
+        },
         .Help { topic } => run_help(topic),
         .Version => run_version(),
         .Info => run_info(root),
@@ -40,13 +43,6 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     app.sidebar.rebuild()
     app.load_custom_themes_at_start()
 
-    let restored = app.load_session_at_start()
-    let startup_args: Vec<str> = Vec.new<str>()
-    if !target.is_empty() {
-        startup_args.push(target.clone())
-    }
-    app.open_startup_targets(startup_args, restored)
-
     let cfg = tui.RunConfig { title: "gruv", mouse: true, alt_screen: true, kitty: true, probes: true }
     let host: terminal.Host = tui.open_host(cfg)
     if !host.is_tty() {
@@ -59,6 +55,13 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     rt.note_host_size(ws)
     rt.set_cursor_shape(terminal.CursorShape.Bar)
     app.resize(rt.cols.to_u64(), rt.rows.to_u64())
+
+    let restored = app.load_session_at_start()
+    let startup_args: Vec<str> = Vec.new<str>()
+    if !target.is_empty() {
+        startup_args.push(target.clone())
+    }
+    app.open_startup_targets(startup_args, restored)
     let lsp = LspClient.new()
 
     let buf: [u8; 4096] = [0u8; 4096]

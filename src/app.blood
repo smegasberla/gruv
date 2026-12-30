@@ -112,8 +112,18 @@ pub fn App.new(root: str) -> App {
 }
 
 pub fn App.resize(mut a: App, cols: u64, rows: u64) {
+    if a.cols == cols && a.rows == rows { return }
     a.cols = cols
     a.rows = rows
+    let vh = code_view_h(a)
+    let k: u64 = 0
+    while k < a.buffers.len() {
+        a.buffers[k].clamp_scroll_y(vh)
+        k += 1
+    }
+    if !a.buffers.is_empty() && a.active < a.buffers.len() && !a.buffers[a.active].free_scroll {
+        a.ensure_active_visible()
+    }
 }
 
 pub fn App.focus_sidebar(mut a: App) needs { std.sys.Fs } {
@@ -1560,11 +1570,8 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
     if a.buffers.is_empty() { return }
     let i = a.active
     if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
-        let nlines = a.buffers[i].line_starts.len()
-        let max_sy = if nlines > vh { nlines - vh } else { 0 }
         let delta: i64 = if kind == terminal.MOUSE_SCROLL_UP { -3 } else { 3 }
-        let ns = a.buffers[i].scroll_y.to_i64() + delta
-        a.buffers[i].scroll_y = if ns < 0 { 0 } else if ns > max_sy.to_i64() { max_sy } else { ns.to_u64() }
+        a.buffers[i].scroll_lines(delta, vh)
         return
     }
     if kind == terminal.MOUSE_PRESS && button == 0 {

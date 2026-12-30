@@ -15,6 +15,25 @@ pub enum Action {
     Invalid { message: str }
 }
 
+pub struct LaunchTarget {
+    pub root: str
+    pub target: str
+}
+
+/// Resolves a startup path: directories become the workspace root; files open inside the cwd workspace.
+pub fn resolve_launch(path: str) -> LaunchTarget needs { std.sys.Fs } {
+    let cwd = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+    if path.is_empty() {
+        return LaunchTarget { root: cwd, target: "" }
+    }
+    let abs = std.path.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    let is_dir_path = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(abs))?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if is_dir_path {
+        return LaunchTarget { root: abs, target: "" }
+    }
+    LaunchTarget { root: cwd, target: path.clone() }
+}
+
 /// Parses Gruv's command line. A bare argument remains a file path for compatibility.
 pub fn parse_args(args: [str]) -> Action {
     if args.len() == 0 {
@@ -411,8 +430,10 @@ pub fn help_text(topic: str) -> str {
         add_line(mut text, "Usage: gruv [PATH]")
         add_line(mut text, "       gruv open [--] [PATH]")
         add_line(mut text, "")
-        add_line(mut text, "Opens PATH in the editor. Without PATH, Gruv restores the saved session, or")
-        add_line(mut text, "opens DESIGN.md, docs/DESIGN.md, or README.md when no session exists.")
+        add_line(mut text, "Opens PATH in the editor. A directory becomes the workspace root shown in the")
+        add_line(mut text, "sidebar; a file opens in the current directory's workspace. Without PATH, Gruv")
+        add_line(mut text, "restores the saved session, or opens DESIGN.md, docs/DESIGN.md, or README.md")
+        add_line(mut text, "when no session exists.")
         add_line(mut text, "Use -- before a path whose name starts with '-'.")
     } else if topic == "themes" {
         add_line(mut text, "Usage: gruv themes")

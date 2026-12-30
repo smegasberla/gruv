@@ -439,6 +439,51 @@ test "mouse click, drag selection, Trail click, close and switching" {
     }
 }
 
+test "editor wheel scroll is independent of caret and reaches document bounds" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-scroll")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = std.path.join(td.path(), "long.txt")
+        let content = ""
+        for i in 0..120 { content.push("line ${i}\n") }
+        std.sys.write_text(path, content)?
+
+        let app = App.new(td.path())
+        assert app.open_path(path)
+        app.resize(100, 16)
+        let vh = std.num.max<u64>(1, code_view_h(app))
+        let nlines = app.buffers[0].line_starts.len()
+        let max_sy = if nlines > vh { nlines - vh } else { 0 }
+        assert max_sy >= 3
+        let wheel_x = (code_origin_x(app) + 1).to_u32()
+
+        // Scrolling down must not snap back to the caret at line 0 during frame prep.
+        app.handle_mouse(terminal.MOUSE_SCROLL_DOWN, 0, wheel_x, 4, 0)
+        assert app.buffers[0].scroll_y == 3
+        app.prepare_frame()
+        assert app.buffers[0].scroll_y == 3
+        assert app.buffers[0].line_of(app.buffers[0].caret) == 0
+
+        // Repeated wheel scrolling reaches the final full page regardless of caret.
+        let steps = max_sy / 3 + 3
+        for _ in 0..steps {
+            app.handle_mouse(terminal.MOUSE_SCROLL_DOWN, 0, wheel_x, 4, 0)
+        }
+        app.prepare_frame()
+        assert app.buffers[0].scroll_y == max_sy
+        assert app.buffers[0].line_of(app.buffers[0].caret) == 0
+
+        app.handle_mouse(terminal.MOUSE_SCROLL_UP, 0, wheel_x, 4, 0)
+        assert app.buffers[0].scroll_y == max_sy - 3
+
+        // Caret motion brings the viewport back to the caret.
+        let _ = send_key(mut app, terminal.KEY_DOWN, 0)
+        assert app.buffers[0].line_of(app.buffers[0].caret) == 1
+        assert app.buffers[0].scroll_y == 1
+        assert !app.buffers[0].free_scroll
+    }
+}
+
 test "paste guard extracts multi-line paste and strips control bytes" {
     let raw: [u8] = [27, 91, 50, 48, 48, 126]
     let raw_end: [u8] = [27, 91, 50, 48, 49, 126]

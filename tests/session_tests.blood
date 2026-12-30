@@ -53,6 +53,43 @@ test "session persists theme, open files, active buffer, cursor and sidebar stat
     }
 }
 
+test "session restore preserves freely scrolled viewport" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-session-scroll")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let path = std.path.join(root, "long.txt")
+        let content = ""
+        for i in 0..80 { content.push("line ${i}\n") }
+        std.sys.write_text(path, content)?
+        let session_path = std.path.join(root, "session.json")
+
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        app.cols = 80
+        app.rows = 10
+        app.session_path = session_path.clone()
+        assert app.open_path(path)
+        app.buffers[0].scroll_lines(20, code_view_h(app))
+        assert app.buffers[0].scroll_y == 20
+        assert app.buffers[0].free_scroll
+        app.save_session()
+
+        let app2 = App.new(root)
+        app2.sidebar.rebuild()
+        app2.cols = 80
+        app2.rows = 10
+        assert app2.load_session_from(session_path)
+        assert app2.buffers.len() == 1
+        assert app2.buffers[0].caret == 0
+        assert app2.buffers[0].scroll_y == 20
+        assert app2.buffers[0].free_scroll
+
+        app2.resize(80, 12)
+        assert app2.buffers[0].scroll_y == 20
+    }
+}
+
 test "session load skips missing files and falls back safely" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let td = std.r#test.TempDir.with_prefix("gruv-session-bad")?

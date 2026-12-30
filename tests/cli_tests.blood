@@ -145,6 +145,48 @@ test "cli parser validates update options" {
     }
 }
 
+test "cli launch target uses directories as workspace roots" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-launch")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let workspace = std.path.join(td.path(), "workspace")
+        let subdir = std.path.join(workspace, "subdir")
+        let inner = std.path.join(subdir, "inner.txt")
+        std.sys.Fs.make_dir_all(subdir)?
+        std.sys.write_text(inner, "hello\n")?
+
+        let cwd = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+        let empty = resolve_launch("")
+        assert empty.root == cwd
+        assert empty.target == ""
+
+        let dot = resolve_launch(".")
+        assert dot.root == cwd
+        assert dot.target == ""
+
+        let folder = resolve_launch(subdir)
+        let expected_root = std.path.resolve(subdir) catch { std.sys.IoError { .. } => subdir.clone() }
+        assert folder.root == expected_root
+        assert folder.target == ""
+        let app = App.new(folder.root)
+        app.sidebar.rebuild()
+        let has_inner = false
+        for row in app.sidebar.rows {
+            if row.name == "inner.txt" { has_inner = true }
+        }
+        assert has_inner
+
+        let file = resolve_launch(inner)
+        assert file.root == cwd
+        assert file.target == inner
+
+        let missing = std.path.join(td.path(), "missing.txt")
+        let pending = resolve_launch(missing)
+        assert pending.root == cwd
+        assert pending.target == missing
+    }
+}
+
 test "cli help and metadata text describe available commands" {
     assert VERSION.len > 0
     let general = help_text("")
@@ -162,6 +204,7 @@ test "cli help and metadata text describe available commands" {
     assert help_text("update").contains("--repo OWNER/REPO")
     assert help_text("update").contains("GRUV_BASE_URL")
     assert help_text("open").contains("gruv open [--] [PATH]")
+    assert help_text("open").contains("workspace root")
     assert help_text("themes").contains("GRUV_THEMES_DIR")
     assert help_text("info").contains("session file")
     assert help_text("version").contains("gruv version")

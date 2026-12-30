@@ -105,8 +105,8 @@ gruv help update
 
 | Command | Purpose |
 |---|---|
-| `gruv [PATH]` | Launch the editor on `PATH`, or restore the saved session / fallback docs when omitted |
-| `gruv open [--] [PATH]` | Explicitly open `PATH` (use `--` for file names starting with `-`, such as `gruv open -- -notes.blood`) |
+| `gruv [PATH]` | Launch the editor on `PATH` (a directory becomes the workspace root in the sidebar; a file opens in the current directory's workspace), or restore the saved session / fallback docs when omitted |
+| `gruv open [--] [PATH]` | Explicitly open a file or workspace folder as `PATH` (use `--` for file names starting with `-`, such as `gruv open -- -notes.blood`) |
 | `gruv update [OPTIONS]` | Download the matching platform asset from the latest release or `--version TAG`, verify its `<asset>.sha256` sidecar when published, and atomically replace the running binary. The installed binary is left untouched on download or checksum failure. `--check` reports availability without installing. Options also accept `--version=TAG` and `--repo=OWNER/REPO`; environment overrides are `GRUV_VERSION`, `GRUV_REPO`, and `GRUV_BASE_URL` (default `https://github.com`). Downloads use `curl`, `wget`, or `fetch` on Unix and `curl.exe` or PowerShell on Windows. |
 | `gruv themes` | List all built-in themes plus custom themes discovered in the standard directories (or `GRUV_THEMES_DIR`) |
 | `gruv info` | Show version, platform, matching release asset, executable path, session file, repository, and release base URL |
@@ -228,8 +228,9 @@ blood test
 blood lint
 blood build -o ./gruv
 
-# Run: opens the given file in the root of your current directory's sidebar.
+# Run: opens a file in the current directory's workspace, or a directory as the workspace root.
 ./gruv path/to/file.blood
+./gruv open path/to/folder
 
 # Or run with no argument: restores the saved session (theme, open files, active tab, sidebar state).
 # With no saved session yet, opens DESIGN.md (or docs/DESIGN.md) if present, else README.md.
@@ -383,7 +384,7 @@ Servers run headlessly over stdio JSON-RPC with the workspace root set to the si
 - **Click file in sidebar:** opens file and moves focus straight into the editor.
 - **Click directory in sidebar:** expands/collapses it.
 - **Click code:** places caret there (`Shift+click` extends selection).
-- **Mouse wheel:** scrolls sidebar or code viewport by 3 rows.
+- **Mouse wheel:** scrolls the sidebar by 3 rows, or the code viewport by 3 rows independently of the caret all the way to the document bounds.
 - **Terminal paste (bracketed paste):** inserts as a single multi-line edit in code focus (ignored while the sidebar filter is focused).
 
 ## Repository layout

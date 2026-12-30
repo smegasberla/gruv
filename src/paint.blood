@@ -1,7 +1,6 @@
 namespace gruv
 
 pub fn App.prepare_frame(mut a: App) {
-    a.ensure_active_visible()
     let k: u64 = 0
     while k < a.buffers.len() {
         let _ = a.buffers[k].is_dirty()
