@@ -39,7 +39,7 @@ There is no Normal/Insert mode to remember: unmodified keys always write, `Esc` 
 
 Prebuilt release binaries are downloaded when available for your platform. If no release asset exists yet (or you pass `--from-source` / `-FromSource`), the installer downloads a source archive and builds Gruv with Blood (see [Prerequisites & package resolution](#prerequisites--package-resolution)).
 
-Release assets are expected to be named `gruv-<os>-<arch>` for Unix (`gruv-linux-x86_64`, `gruv-linux-aarch64`, `gruv-macos-x86_64`, `gruv-macos-aarch64`, `gruv-freebsd-x86_64`, etc.) and `gruv-windows-<arch>.exe` on Windows. If a matching `<asset>.sha256` file is published, the installer verifies it before installing. The default repository is `smegasberla/gruv`; override with `--repo OWNER/REPO` (`-Repo` on Windows) or `GRUV_REPO` if you host a fork elsewhere.
+Release assets are named `gruv-<os>-<arch>` for Unix (`gruv-linux-x86_64`, `gruv-linux-aarch64`, `gruv-macos-x86_64`, `gruv-macos-aarch64`) and `gruv-windows-<arch>.exe` on Windows (`gruv-windows-x86_64.exe`). Every push to `master` verifies the code and publishes freshly built assets plus matching `<asset>.sha256` files to the release matching `package.blood`'s version (currently `v0.1.0`) through `.github/workflows/release.yml`. Platforms without a prebuilt asset (such as the BSDs) fall back to a source build. If a matching `<asset>.sha256` file is published, the installer verifies it before installing. The default repository is `smegasberla/gruv`; override with `--repo OWNER/REPO` (`-Repo` on Windows) or `GRUV_REPO` if you host a fork elsewhere.
 
 ### macOS, Linux, and BSD
 
@@ -347,6 +347,9 @@ Servers run headlessly over stdio JSON-RPC with the workspace root set to the si
 
 ```text
 gruv/
+├── .github/
+│   └── workflows/
+│       └── release.yml            build matrix, smoke tests, and release publish
 ├── docs/
 │   └── DESIGN.md                  interaction spec, visual identity, roadmap
 ├── design/
@@ -429,6 +432,7 @@ gruv/
 | `design/palette.json`, `design/custom-theme.example.json` | Ember Darkroom tokens and a copyable custom theme starting point |
 | `docs/DESIGN.md`, `design/mockups/*.png` | Interaction spec, visual identity, roadmap, and rendered layout previews |
 | `scripts/install.*`, `scripts/uninstall.*` | Release download and source-build installers plus uninstallers for Unix and Windows |
+| `.github/workflows/release.yml` | Builds, verifies, smoke-tests, and publishes Linux, macOS, and Windows release assets on pushes to `master` |
 
 ## Roadmap
 

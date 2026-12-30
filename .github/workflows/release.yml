@@ -1,0 +1,369 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_CPU: generic
+
+jobs:
+  linux-x64:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.25
+        uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46
+        with:
+          version: "0.0.25"
+
+      - name: Fetch packages
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check --all-errors
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          blood build --target linux-x64 -o dist/gruv-linux-x86_64
+
+      - name: Smoke test and checksum
+        run: |
+          set -euo pipefail
+          asset=dist/gruv-linux-x86_64
+          chmod 0755 "$asset"
+          rc=0
+          "$asset" </dev/null >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::non-TTY startup exited $rc (expected 2)"
+            exit 1
+          fi
+          (cd dist && sha256sum gruv-linux-x86_64 > gruv-linux-x86_64.sha256)
+          highest_glibc=$(readelf --version-info "$asset" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1 || true)
+          echo "highest glibc symbol: ${highest_glibc:-none}"
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gruv-linux-x86_64
+          path: |
+            dist/gruv-linux-x86_64
+            dist/gruv-linux-x86_64.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-arm64:
+    name: Linux arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.25
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --root "$HOME/.blood" --version 0.0.25 --repo anomalyco/blood
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch packages
+        run: blood pkg fetch
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          blood build --target linux-arm64 -o dist/gruv-linux-aarch64
+
+      - name: Smoke test and checksum
+        run: |
+          set -euo pipefail
+          asset=dist/gruv-linux-aarch64
+          chmod 0755 "$asset"
+          rc=0
+          "$asset" </dev/null >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::non-TTY startup exited $rc (expected 2)"
+            exit 1
+          fi
+          (cd dist && sha256sum gruv-linux-aarch64 > gruv-linux-aarch64.sha256)
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gruv-linux-aarch64
+          path: |
+            dist/gruv-linux-aarch64
+            dist/gruv-linux-aarch64.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS arm64 and x86_64
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.25
+        uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46
+        with:
+          version: "0.0.25"
+
+      - name: Fetch packages
+        run: blood pkg fetch
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          blood build --target macos-arm64 -o dist/gruv-macos-aarch64
+          blood build --target macos-x64 -o dist/gruv-macos-x86_64
+
+      - name: Sign, smoke test, and checksum
+        run: |
+          set -euo pipefail
+          file dist/gruv-macos-aarch64 dist/gruv-macos-x86_64
+          codesign --force --sign - dist/gruv-macos-aarch64
+          codesign --force --sign - dist/gruv-macos-x86_64
+          codesign --verify --strict dist/gruv-macos-aarch64
+          codesign --verify --strict dist/gruv-macos-x86_64
+          rc=0
+          dist/gruv-macos-aarch64 </dev/null >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::non-TTY startup exited $rc (expected 2)"
+            exit 1
+          fi
+          (cd dist && shasum -a 256 gruv-macos-aarch64 > gruv-macos-aarch64.sha256)
+          (cd dist && shasum -a 256 gruv-macos-x86_64 > gruv-macos-x86_64.sha256)
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gruv-macos
+          path: |
+            dist/gruv-macos-aarch64
+            dist/gruv-macos-aarch64.sha256
+            dist/gruv-macos-x86_64
+            dist/gruv-macos-x86_64.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-x64:
+    name: Windows x86_64
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Set up MSVC and LLVM
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path -LiteralPath $vswhere)) {
+            throw "vswhere.exe not found at $vswhere"
+          }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ([string]::IsNullOrWhiteSpace($vsPath)) {
+            throw "No Visual Studio installation with VC.Tools.x86.x64 found"
+          }
+          $devShellDll = Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Import-Module $devShellDll
+          $beforePath = $env:PATH -split ';'
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $afterPath = $env:PATH -split ';'
+          $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in $beforePath) { if ($p) { [void]$beforeSet.Add($p) } }
+          foreach ($p in $afterPath) {
+            if ($p -and -not $beforeSet.Contains($p)) {
+              $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+            $val = [System.Environment]::GetEnvironmentVariable($v)
+            if (-not [string]::IsNullOrWhiteSpace($val)) {
+              "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+          Write-Host "Entered VsDevShell amd64: $vsPath (SDK $($env:WindowsSDKVersion))"
+
+          $llvmBin = $null
+          foreach ($candidate in @("C:\Program Files\LLVM\bin", "C:\Program Files (x86)\LLVM\bin")) {
+            if (Test-Path -LiteralPath (Join-Path $candidate "clang.exe")) {
+              $llvmBin = $candidate
+              break
+            }
+          }
+          if (-not $llvmBin) {
+            $clang = Get-Command clang.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($clang) { $llvmBin = Split-Path -Parent $clang.Source }
+          }
+          if (-not $llvmBin) {
+            throw "clang.exe not found"
+          }
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$llvmBin;$env:PATH"
+          & (Join-Path $llvmBin "clang.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "clang.exe --version failed" }
+          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin "lld-link.exe"))) {
+            if (-not (Get-Command lld-link.exe -ErrorAction SilentlyContinue)) {
+              throw "lld-link.exe not found"
+            }
+          }
+          Write-Host "Using LLVM: $llvmBin"
+
+      - name: Install Blood 0.0.25
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bloodRoot = Join-Path $env:RUNNER_TEMP "blood-0.0.25"
+          $installer = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install/install.ps1" -OutFile $installer
+          & pwsh -NoProfile -File $installer -Version 0.0.25 -InstallRoot $bloodRoot -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw "Blood installer failed ($LASTEXITCODE)" }
+          $bin = Join-Path $bloodRoot "bin"
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$bin;$env:PATH"
+          & (Join-Path $bin "blood.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "blood --version failed ($LASTEXITCODE)" }
+
+      - name: Fetch packages
+        run: |
+          $ErrorActionPreference = "Stop"
+          & blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw "blood pkg fetch failed ($LASTEXITCODE)" }
+
+      - name: Build
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & blood build --target windows-x64 -o dist\gruv-windows-x86_64.exe
+          if ($LASTEXITCODE -ne 0) { throw "blood build failed ($LASTEXITCODE)" }
+
+      - name: Smoke test and checksum
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assetName = "gruv-windows-x86_64.exe"
+          $asset = Join-Path (Resolve-Path dist) $assetName
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = $asset
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.CreateNoWindow = $true
+          $psi.WorkingDirectory = (Resolve-Path ".").Path
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          $proc.StandardInput.Close()
+          $outTask = $proc.StandardOutput.ReadToEndAsync()
+          $errTask = $proc.StandardError.ReadToEndAsync()
+          if (-not $proc.WaitForExit(10000)) {
+            try { $proc.Kill() } catch { }
+            throw "non-TTY startup timed out"
+          }
+          $stdout = $outTask.GetAwaiter().GetResult()
+          $stderr = $errTask.GetAwaiter().GetResult()
+          if ($proc.ExitCode -ne 2) {
+            throw "non-TTY startup exited $($proc.ExitCode) (expected 2); stdout: $stdout; stderr: $stderr"
+          }
+          $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $assetName" | Set-Content -LiteralPath (Join-Path (Split-Path -Parent $asset) "$assetName.sha256") -Encoding ascii
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gruv-windows-x86_64
+          path: |
+            dist/gruv-windows-x86_64.exe
+            dist/gruv-windows-x86_64.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - linux-x64
+      - linux-arm64
+      - macos
+      - windows-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify assets and checksums
+        run: |
+          set -euo pipefail
+          for asset in gruv-linux-x86_64 gruv-linux-aarch64 gruv-macos-aarch64 gruv-macos-x86_64 gruv-windows-x86_64.exe; do
+            test -f "dist/$asset"
+            test -f "dist/$asset.sha256"
+            (cd dist && sha256sum -c "$asset.sha256")
+          done
+          file dist/gruv-*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood | head -n 1)
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::invalid package version '$version'"
+            exit 1
+          fi
+          tag="v${version}"
+          echo "Publishing release ${tag} from ${GITHUB_SHA}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --latest
+          else
+            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Gruv ${version}" --generate-notes --latest
+          fi
+          gh release view "$tag"
