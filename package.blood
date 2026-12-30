@@ -8,6 +8,8 @@ Package {
         Dep { name: "syntax", source: .Blood },
         Dep { name: "ui.doc", source: .Blood },
         Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "vt", source: .Blood },
+        Dep { name: "pty", source: .Blood, allow_ffi: true },
     ]
     grants: [
         Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }

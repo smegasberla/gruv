@@ -138,7 +138,9 @@ Command names take precedence over bare paths; open a file literally named `upda
 ### Language intelligence
 
 - **Built-in syntax highlighting for 84 languages** (`src/langs.blood`, `src/lex_custom.blood`, `pkg/syntax`): native `pkg/syntax` grammars for Blood, Rust, Python, JS/TS/JSX/TSX, C/C++/Objective-C, Swift, Kotlin, Shell, JSON, SQL, YAML, TOML, and Diff; plus Gruv's own line lexer for markup (HTML/XML/Vue/Svelte/Astro), CSS/SCSS/Less, Markdown, and 50+ code languages (Go, Zig, Java, C#, F#, Scala, Dart, D, Nim, Odin, Crystal, V, Pascal, Fortran, Ada, Assembly, Verilog, Solidity, Haskell, Elm, OCaml, ReasonML, ReScript, Elixir, Erlang, Clojure, Lisp, Scheme, Racket, PureScript, Ruby, PHP, Perl, Lua, R, Julia, Tcl, GDScript, Raku, VHDL, Nix, Terraform/HCL, Dockerfile, Make, CMake, INI, dotenv, gitignore, Protobuf, GraphQL, Prisma, LaTeX, Typst, Bazel, Prism, PrismX, Facet, and Prism manifests). Per-line lexer checkpoints/state are cached on the `Buffer`, so painting only lexes visible lines. Comment toggling uses each language's real line marker or block-comment delimiters, and IntelliSense keywords come from the same registry.
-- **Data-driven Prism support** (`src/semantic.blood`, `src/lsp_client.blood`): `.prism`/`.pri`, `.prismx`, `.facet`/`Facet`, and `prism.json`/`prism-package.json` start Prism's own `prism lsp --quiet` server with the correct per-document language id. Prism's live LSP semantic-token legend is decoded and overlaid on Gruv's vocabulary-free fallback lexer, so new Prism keywords and token kinds highlight without updating Gruv; completion, hover, diagnostics, and go-to-definition also flow through the same LSP client.
+- **Data-driven Prism support** (`src/semantic.blood`, `src/lsp_client.blood`): `.prism`/`.pri`, `.prismx`, `.facet`/`Facet`, and `prism.json`/`prism-package.json` start Prism's own `prism lsp --quiet` server with the correct per-document language id. Prism's live LSP semantic-token legend is decoded and overlaid on Gruv's vocabulary-free fallback lexer, so new Prism keywords and token kinds highlight without updating Gruv; completion, hover, diagnostics, and go-to-definition also flow through the same LSP client. The semantic overlay stays active across edits and remaps token spans locally while Prism computes its next semantic-token delta, so highlighting no longer flashes back to the vocabulary-free fallback after typing.
+- **Automatic external file reload:** open buffers are checked against their on-disk stamp every 200 ms. Clean buffers reload immediately while preserving caret line/column and show a status notice; dirty buffers keep unsaved edits and show an external-change warning instead of overwriting them. Saving or undoing back to the external content syncs the stamp and clears the conflict.
+- **Integrated terminal** (`src/term_panel.blood`): a bottom terminal panel inside the editor with a real cross-platform PTY (`pkg/pty`, POSIX and Windows ConPTY) and a full VT500/xterm emulator (`pkg/vt`). Toggle it with `Ctrl+T` or `Ctrl+Backtick`, restart the shell with `Ctrl+Shift+Backtick`, or use the `Terminal:` entries in the Command Palette. It resolves the default shell from `GRUV_SHELL`, then `SHELL` (fully-qualified on Windows), then the platform default (`/bin/sh` on POSIX and `%ComSpec%`/`System32\cmd.exe` on Windows), starts PowerShell/pwsh with `-NoLogo`, and forwards resized window dimensions, colors, keyboard input (including Ctrl sequences and Kitty protocol), mouse reporting when the shell requests it, bracketed paste, and wheel scrollback. Spawning or exiting the shell never crashes Gruv; the panel shows the exit status and can be restarted in place.
 - **Multi-language LSP & IntelliSense** (`src/lsp_client.blood`, `src/lsp.blood`): non-blocking JSON-RPC client that starts the language server for the active file on demand, syncs open buffers (`didOpen`/`didChange`), shows completion popups (manual `Ctrl+Space` or auto while typing), hover documentation (`Ctrl+K`), go-to-definition (`F12`), and inline + gutter diagnostics. Includes instant local keyword/buffer-identifier IntelliSense for every language and as a fallback while a server starts or when one is not installed.
 - **System clipboard** (`src/clipboard.blood`): `Ctrl+C`/`Ctrl+X`/`Ctrl+V` and Thumb Layer copies read and write the real OS clipboard when a platform tool is available — `wl-copy`/`wl-paste`, `xclip`, or `xsel` on Linux/BSD, `pbcopy`/`pbpaste` on macOS, and PowerShell `Get-Clipboard`/`Set-Clipboard` on Windows. Pasted clipboard text is sanitized (CRLF normalized, control bytes stripped); Gruv still keeps its internal clipboard and OSC 52 fallback, and terminal bracketed paste continues to work when no native tool is installed.
 
@@ -301,6 +303,9 @@ Switching focus never hides the sidebar; an accent `● focus` badge marks sideb
 | Key | Action |
 |---|---|
 | `Ctrl+O` / `Alt+e` / `F6` | Toggle keyboard focus between sidebar and code (shows sidebar if hidden) |
+| `Ctrl+T` / `Ctrl+Backtick` | Toggle the integrated terminal panel (when focused, hides it; otherwise focuses it and starts a shell if needed) |
+| `Ctrl+Shift+Backtick` | Restart the integrated terminal shell in place |
+| `Alt+E` | Leave terminal focus and return to the editor (also toggles sidebar/code focus elsewhere) |
 | `Alt+Left` / `Alt+Right` | Focus sidebar / focus code directionally |
 | `F2` | Show / hide the sidebar panel |
 | `Esc` (sidebar focused) | Clear filter first, then return focus to code |
@@ -464,6 +469,7 @@ gruv/
 │   ├── selection.blood            selection and comment toggling
 │   ├── session.blood              JSON session persistence for theme/workspace
 │   ├── sidebar.blood              file tree sidebar
+│   ├── term_panel.blood           integrated terminal panel
 │   └── themes.blood               built-in and custom themes
 ├── tests/
 │   ├── app_tests.blood
@@ -475,9 +481,11 @@ gruv/
 │   ├── icons_tests.blood
 │   ├── langs_tests.blood
 │   ├── paint_tests.blood
+│   ├── reload_tests.blood
 │   ├── semantic_tests.blood
 │   ├── session_tests.blood
 │   ├── sidebar_tests.blood
+│   ├── term_tests.blood
 │   └── themes_tests.blood
 ├── package.blood                  package manifest and entry declaration
 ├── package.lock                   pinned Blood package resolution
@@ -501,7 +509,7 @@ gruv/
 | `src/sidebar.blood` | `Sidebar` file tree, dot-folder filtering, symlink-dir resolution (`stat_follow_os`), filtering (`subseq_score` + top-k), scroll window |
 | `src/icons.blood` | Language/special-file Nerd Font glyph and RGB color mapping, open/closed folder glyphs |
 | `src/selection.blood` | Target-selection helpers for Thumb Layer verbs, language-aware line/block comment toggling |
-| `src/paint.blood` | Direct `terminal.Grid` painting: sidebar, Trail Bar, context air, Spine + scope rail, code + syntax spans, Ribbon |
+| `src/paint.blood` | Direct `terminal.Grid` painting: sidebar, Trail Bar, context air, Spine + scope rail, code + syntax spans, integrated terminal panel, Ribbon |
 | `src/palette.blood` | `Palette` color tokens, default `Palette {}` (Ember Darkroom), and `syntax.Tone` → style mapping |
 | `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading (base inheritance and from-scratch mode), live palette preview/commit/cancel helpers |
 | `src/session.blood` | Session JSON schema, config path resolution, save/restore of theme, open buffers, active tab, cursor/view and sidebar state (persists committed theme during previews) |
@@ -510,9 +518,12 @@ gruv/
 | `src/lsp_client.blood` | Non-blocking stdio LSP client: JSON-RPC framing, UTF-16 position & URI helpers, lifecycle, `didOpen`/`didChange`, semantic-token retrieval for Prism, completion/hover/definition responses, diagnostics |
 | `src/semantic.blood` | LSP semantic-token legend mapping (standard, PrismX/Facet, future-name fallbacks), UTF-8/UTF-16/UTF-32 decoding, line lookup, and overlay over fallback syntax spans |
 | `src/commands.blood` | Command Palette catalog, subsequence scoring, open/close, live theme preview sync, keyboard & execution dispatch |
+| `src/term_panel.blood` | Integrated terminal: `TermHost` PTY lifecycle, shell resolution, VT snapshot painting, terminal key/mouse encoding, panel geometry and `App` terminal state |
 | `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` and Prism handshake/completion/hover/definition/diagnostics roundtrips, HTML burst Enter |
 | `tests/langs_tests.blood` | Language registry tests: 84-language uniqueness, path detection, Prism family metadata/icons/LSP specs, custom lexer tones/state, comment markers & block toggling, completion keywords |
+| `tests/reload_tests.blood` | External disk-change polling, clean reload with caret preservation, dirty conflict retention, and stamp sync tests |
 | `tests/semantic_tests.blood` | Semantic tone mapping, UTF-8/UTF-16/UTF-32 token decoding, and fallback-preserving overlay tests |
+| `tests/term_tests.blood` | Terminal shell spec, panel geometry, key/paste encoding, snapshot rendering, and real PTY spawn/input/output roundtrip tests |
 | `tests/clipboard_tests.blood` | OS clipboard preference/sanitization, missing-tool internal fallback, and copy/OSC 52 fallback tests |
 | `tests/themes_tests.blood` | Theme registry uniqueness/default checks, live palette preview/cancel/commit and painted palette, custom JSON parsing/aliases/from-scratch mode, custom file loading/reload |
 | `tests/session_tests.blood` | Session roundtrip (theme, open files, active tab, cursor/scroll, sidebar state), missing-file skipping, root mismatch theme restore, malformed session handling |

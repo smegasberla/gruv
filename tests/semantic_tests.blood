@@ -102,6 +102,42 @@ test "semantic token decoder resolves server legend deltas and UTF-8/UTF-16/UTF-
     assert t32[2].start == 6 && t32[2].end == 7
 }
 
+test "semantic tokens stay overlaid across edits and track splice offsets" {
+    let b = Buffer.new("/tmp/flash.prism", "fn alpha\nlet beta\ngamma\n")
+    b.sem_tokens.push(SemanticToken { line: 0, start: 0, end: 2, tone: syntax.Tone.Keyword })
+    b.sem_tokens.push(SemanticToken { line: 0, start: 3, end: 8, tone: syntax.Tone.Type })
+    b.sem_tokens.push(SemanticToken { line: 1, start: 0, end: 3, tone: syntax.Tone.Keyword })
+    b.sem_tokens.push(SemanticToken { line: 1, start: 4, end: 8, tone: syntax.Tone.Variable })
+    b.sem_tokens.push(SemanticToken { line: 2, start: 0, end: 5, tone: syntax.Tone.StringLit })
+
+    // Inserting inside the first-line type widens its token; untouched lines remain intact.
+    b.set_caret(6, false)
+    assert b.insert_text("_")
+    assert b.sem_tokens.len() == 5
+    assert b.sem_tokens[0].line == 0 && b.sem_tokens[0].start == 0 && b.sem_tokens[0].end == 2
+    assert b.sem_tokens[1].line == 0 && b.sem_tokens[1].start == 3 && b.sem_tokens[1].end == 9
+    assert b.sem_tokens[2].line == 1 && b.sem_tokens[2].start == 0 && b.sem_tokens[2].end == 3
+    assert b.sem_tokens[4].line == 2 && b.sem_tokens[4].start == 0 && b.sem_tokens[4].end == 5
+
+    // Even after the revision advances, lexing still applies the semantic overlay.
+    let spans: Vec<syntax.Span> = []
+    b.lex_line_spans(1, "let beta", mut spans)
+    assert span_tone_at(spans, 0) == syntax.Tone.Keyword
+    assert span_tone_at(spans, 4) == syntax.Tone.Variable
+
+    // Inserting a newline on line 0 drops that ambiguous line's tokens but shifts later lines.
+    b.set_caret(9, false)
+    assert b.insert_text("\n")
+    assert b.sem_tokens.len() == 3
+    assert b.sem_tokens[0].line == 2 && b.sem_tokens[0].start == 0 && b.sem_tokens[0].end == 3
+    assert b.sem_tokens[1].line == 2 && b.sem_tokens[1].start == 4 && b.sem_tokens[1].end == 8
+    assert b.sem_tokens[2].line == 3 && b.sem_tokens[2].start == 0 && b.sem_tokens[2].end == 5
+    let line2_spans: Vec<syntax.Span> = []
+    b.lex_line_spans(2, "let beta", mut line2_spans)
+    assert span_tone_at(line2_spans, 0) == syntax.Tone.Keyword
+    assert span_tone_at(line2_spans, 4) == syntax.Tone.Variable
+}
+
 test "semantic overlay replaces token spans and preserves fallback coverage" {
     let base: Vec<syntax.Span> = []
     base.push(syntax.Span { start: 0, end: 4, tone: syntax.Tone.Keyword })

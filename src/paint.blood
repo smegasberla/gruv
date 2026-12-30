@@ -55,6 +55,9 @@ pub fn paint(mut g: terminal.Grid, a: App) {
     let ex = editor_origin_x(a)
     paint_trail(mut g, a, ex, height)
     paint_editor(mut g, a, ex, height)
+    if a.term_open && terminal_panel_h(a) > 0u64 {
+        paint_terminal_panel(mut g, a, ex, height)
+    }
 
     if height > 0 {
         paint_ribbon(mut g, a, width, height - 1)
@@ -522,6 +525,17 @@ priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
         return
     }
 
+    if a.term_open && a.term_focus {
+        let msg = if a.term_exited {
+            "terminal ${a.term_exit_label}: ctrl+shift+backtick restarts · ctrl+t/ctrl+backtick hides"
+        } else {
+            "terminal ${a.term_shell_label}: type to shell · ctrl+t/ctrl+backtick hides · alt+e returns to code"
+        }
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, msg, sty(p.accent_soft, p.ribbon_bg))
+        paint_ribbon_status(mut g, a, width, ry)
+        return
+    }
+
     if !a.buffers.is_empty() && a.active < a.buffers.len() {
         let b = a.buffers[a.active]
         let line_no = b.line_of(b.caret) + 1
@@ -686,6 +700,9 @@ priv fn place_cursor(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
             let fw = std.text.str_width(a.sidebar.filter)
             terminal.set_cursor(mut g, std.num.min<u64>(sw - 2, 2 + fw), 1, true)
         }
+        return
+    }
+    if a.term_open && a.term_focus && terminal_panel_h(a) > 0u64 {
         return
     }
     if a.buffers.is_empty() || a.active >= a.buffers.len() {

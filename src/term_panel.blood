@@ -1,0 +1,703 @@
+namespace gruv
+
+/// Owns the live PTY child for the integrated terminal. `App` keeps the VT emulator and
+/// rendering state; the linear `pty.Pty` stays here so headless `App` tests never need `PtySys`.
+pub struct TermHost {
+    pub handle: Option<pty.Pty> = .None
+    pub pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub pending_off: u64 = 0u64
+}
+
+@derive(Copy)
+pub enum HostRead {
+    Pending,
+    Data,
+    Eof,
+}
+
+@derive(Copy)
+pub enum WriteOutcome {
+    Wrote(u64),
+    Blocked,
+    Failed,
+}
+
+pub struct ShellSpec {
+    pub program: str
+    pub args: Vec<str>
+    pub label: str
+}
+
+pub fn shell_basename(program: str) -> str {
+    let b: [u8] = program
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '/' || b[i] == '\\' { start = i + 1 }
+        i += 1
+    }
+    program[start..program.len()].clone()
+}
+
+priv fn is_powershell_name(lower: str) -> bool {
+    lower == "powershell" || lower == "pwsh" || lower == "powershell.exe" || lower == "pwsh.exe"
+}
+
+pub fn shell_spec_for_program(program: str, is_windows: bool) -> ShellSpec {
+    let _ = is_windows
+    let base = shell_basename(program)
+    let lower = ascii_lower_copy(base)
+    let args: Vec<str> = Vec.new<str>()
+    if is_powershell_name(lower) { args.push("-NoLogo") }
+    let label = if lower.ends_with(".exe") && base.len() > 4u64 {
+        base[0u64..base.len() - 4u64].clone()
+    } else {
+        base.clone()
+    }
+    ShellSpec { program: program.clone(), args: move args, label }
+}
+
+pub fn resolve_shell(is_windows: bool) -> ShellSpec needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("GRUV_SHELL") {
+        .Some(v) => {
+            let t = std.text.trim(v)
+            if t.len() > 0u64 { return shell_spec_for_program(t, is_windows) }
+        },
+        .None => (),
+    }
+    match std.sys.Env.var_non_empty("SHELL") {
+        .Some(v) => {
+            let t = std.text.trim(v)
+            let usable = t.len() > 0u64 && (!is_windows || std.path.is_fully_qualified_win(t))
+            if usable { return shell_spec_for_program(t, is_windows) }
+        },
+        .None => (),
+    }
+    let flavor = if is_windows { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    let cmd = std.sys.shell_command_for(flavor, "")
+    shell_spec_for_program(cmd.program, is_windows)
+}
+
+priv fn dim_u16(v: u64) -> u16 {
+    std.num.min<u64>(std.num.max<u64>(v, 1u64), 1000u64).to_u16()
+}
+
+fn tr_exit_label(status: pty.ExitStatus) -> str {
+    match status {
+        .Exited(code) => if code == 0u32 { "exited" } else { "exit ${code}" },
+        .Signaled(sig) => "signal ${sig}",
+        .Unknown => "exited",
+    }
+}
+
+pub fn TermHost.has_session(h: TermHost) -> bool {
+    !(h.handle is .None)
+}
+
+pub fn TermHost.spawn(
+    mut h: TermHost,
+    spec: ShellSpec,
+    cwd: str,
+    rows: u64,
+    cols: u64,
+) -> bool needs { pty.PtySys, std.os.Libc } {
+    match move h.handle {
+        .Some(oldp) => { let _ = pty.Pty.kill_and_close(move oldp) },
+        .None => (),
+    }
+    h.pending.clear()
+    h.pending_off = 0u64
+    let env_overlay: Vec<(str, str)> = [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+    ]
+    let options: pty.SpawnOptions = pty.SpawnOptions {
+        cwd: cwd.clone(),
+        env: .Overlay { set: move env_overlay, unset: Vec.new<str>() },
+        size: pty.WinSize.new(dim_u16(rows), dim_u16(cols)),
+        raw_win_args: .None,
+    }
+    let spawned: Option<pty.Pty> = try {
+        .Some(pty.Pty.spawn(spec.program, spec.args, options)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match move spawned {
+        .Some(p) => {
+            h.handle = .Some(move p)
+            true
+        },
+        .None => {
+            h.handle = .None
+            false
+        },
+    }
+}
+
+pub fn TermHost.resize_shell(mut h: TermHost, rows: u64, cols: u64) -> bool needs { pty.PtySys } {
+    let p: pty.Pty = match move h.handle {
+        .Some(p) => p,
+        .None => {
+            h.handle = .None
+            return false
+        },
+    }
+    let resized: bool = try {
+        pty.Pty.resize(p, pty.WinSize.new(dim_u16(rows), dim_u16(cols)))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    h.handle = .Some(move p)
+    resized
+}
+
+pub fn TermHost.poll_output(mut h: TermHost, mut out: std.bytes.Bytes) -> HostRead needs { pty.PtySys, std.os.Libc } {
+    let p: pty.Pty = match move h.handle {
+        .Some(p) => p,
+        .None => {
+            h.handle = .None
+            return .Pending
+        },
+    }
+    let state: HostRead = try {
+        let n: u64 = pty.Pty.read_within(mut p, mut out, std.time.millis(0i64))?
+        if n == 0u64 {
+            if pty.Pty.is_eof(p) { .Eof } else { .Pending }
+        } else {
+            .Data
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.TimedOut || kind is std.sys.IoKind.WouldBlock {
+                .Pending
+            } else {
+                .Eof
+            }
+        }
+    }
+    h.handle = .Some(move p)
+    state
+}
+
+pub fn TermHost.queue_input(mut h: TermHost, bytes: [u8]) {
+    if bytes.len() == 0u64 { return }
+    h.pending.push_bytes(bytes)
+}
+
+pub fn TermHost.flush_input(mut h: TermHost) -> bool needs { pty.PtySys, std.os.Libc } {
+    if h.pending_off >= h.pending.len() {
+        h.pending.clear()
+        h.pending_off = 0u64
+        return true
+    }
+    let p: pty.Pty = match move h.handle {
+        .Some(p) => p,
+        .None => {
+            h.handle = .None
+            return false
+        },
+    }
+    let all: [u8] = h.pending.view_of()
+    let chunk: [u8] = all[h.pending_off..all.len()]
+    let outcome: WriteOutcome = try {
+        let n: u64 = pty.Pty.write_some(mut p, chunk)?
+        .Wrote(n)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.WouldBlock { .Blocked } else { .Failed },
+    }
+    h.handle = .Some(move p)
+    match outcome {
+        .Wrote(n) => {
+            h.pending_off += n
+            if h.pending_off >= h.pending.len() {
+                h.pending.clear()
+                h.pending_off = 0u64
+            }
+            true
+        },
+        .Blocked => false,
+        .Failed => {
+            h.pending.clear()
+            h.pending_off = 0u64
+            false
+        },
+    }
+}
+
+pub fn TermHost.end_session(mut h: TermHost) -> str needs { pty.PtySys, std.os.Libc } {
+    h.pending.clear()
+    h.pending_off = 0u64
+    match std.mem.replace(mut h.handle, .None) {
+        .Some(p) => tr_exit_label(pty.Pty.kill_and_close(move p)),
+        .None => "exited",
+    }
+}
+
+pub fn TermHost.close_kill(mut h: TermHost) needs { pty.PtySys, std.os.Libc } {
+    h.pending.clear()
+    h.pending_off = 0u64
+    match std.mem.replace(mut h.handle, .None) {
+        .Some(p) => { let _ = pty.Pty.kill_and_close(move p) },
+        .None => (),
+    }
+}
+
+pub fn TermHost.dispose(move h: TermHost) needs { pty.PtySys, std.os.Libc } {
+    match move h.handle {
+        .Some(p) => { let _ = pty.Pty.kill_and_close(move p) },
+        .None => (),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Panel geometry and App terminal state
+// ---------------------------------------------------------------------------
+
+pub fn terminal_panel_h(a: App) -> u64 {
+    if !a.term_open || a.rows < 12u64 { return 0u64 }
+    let full = a.rows - 3u64
+    let avail = if full > 3u64 { full - 3u64 } else { 0u64 }
+    let max_h = std.num.min<u64>(avail, std.num.max<u64>(6u64, full / 3u64))
+    if max_h >= 6u64 { max_h } else { 0u64 }
+}
+
+pub fn terminal_content_rows(a: App) -> u64 {
+    let ph = terminal_panel_h(a)
+    if ph > 2u64 { ph - 2u64 } else { 1u64 }
+}
+
+pub fn terminal_content_cols(a: App) -> u64 {
+    let ex = editor_origin_x(a)
+    if a.cols > ex + 2u64 { a.cols - ex - 2u64 } else { 1u64 }
+}
+
+pub fn App.sync_terminal_size(mut a: App) {
+    if !a.term_open || terminal_panel_h(a) == 0u64 { return }
+    let rows = std.num.max<u64>(1u64, terminal_content_rows(a))
+    let cols = std.num.max<u64>(1u64, terminal_content_cols(a))
+    if a.term.rows() != rows || a.term.cols() != cols {
+        a.term.resize(rows, cols)
+    }
+}
+
+pub fn App.refresh_terminal_snapshot(mut a: App) {
+    if !a.term_open || terminal_panel_h(a) == 0u64 { return }
+    a.term.snapshot_into(mut a.term_snapshot)
+    a.term.clear_dirty()
+}
+
+pub fn App.term_feed(mut a: App, bytes: [u8]) {
+    if bytes.len() == 0u64 { return }
+    a.term.feed(bytes)
+    let events: Vec<vt.Event> = Vec.new<vt.Event>()
+    a.term.drain_events(mut events)
+    for ev in move events {
+        match move ev {
+            .Reply(b) => { a.term_send.push_bytes(b.view_of()) },
+            .Title(t) => { a.term_title = move t },
+            .Cwd(_) => (),
+            .Bell | .IconTitle(_) | .PromptMark(_) | .PaletteChanged { .. } | .OscExt(_) | .TmuxControl(_) => (),
+        }
+    }
+}
+
+pub fn App.term_session_started(mut a: App, label: str) {
+    a.term_started = true
+    a.term_exited = false
+    a.term_exit_label = ""
+    a.term_shell_label = label.clone()
+    a.term_title = ""
+    a.term_send.clear()
+    a.term.reset()
+    a.term.clear_scrollback()
+    a.sync_terminal_size()
+    a.refresh_terminal_snapshot()
+}
+
+pub fn App.term_session_exited(mut a: App, label: str) {
+    a.term_started = false
+    a.term_exited = true
+    a.term_exit_label = label.clone()
+    a.term_send.clear()
+    a.refresh_terminal_snapshot()
+}
+
+priv fn term_close_overlays(mut a: App) {
+    a.close_completion()
+    a.hover_open = false
+    a.lens_open = false
+    a.find_open = false
+    a.rename_open = false
+    a.cmd_open = false
+    a.side_prompt_mode = 0
+    a.thumb_active = false
+}
+
+pub fn App.toggle_terminal(mut a: App) {
+    if !a.term_open {
+        a.term_open = true
+        a.term_focus = true
+        a.sidebar_focus = false
+        term_close_overlays(mut a)
+        if !a.term_started { a.term_spawn_req = true }
+        a.status = ""
+    } else if a.term_focus {
+        a.term_open = false
+        a.term_focus = false
+        a.status = ""
+    } else {
+        a.term_focus = true
+        a.sidebar_focus = false
+        term_close_overlays(mut a)
+        if !a.term_started { a.term_spawn_req = true }
+        a.status = ""
+    }
+    a.sync_terminal_size()
+    a.refresh_terminal_snapshot()
+}
+
+pub fn App.restart_terminal(mut a: App) {
+    a.term_open = true
+    a.term_focus = true
+    a.sidebar_focus = false
+    term_close_overlays(mut a)
+    a.term_restart_req = true
+    a.term_started = false
+    a.term_exited = false
+    a.term_exit_label = ""
+    a.status = ""
+    a.sync_terminal_size()
+}
+
+pub fn App.terminal_paste_text(mut a: App, text: str) {
+    if !a.term_open || !a.term_focus || text.len() == 0u64 { return }
+    let bytes: std.bytes.Bytes = a.term.encode_paste(text)
+    if bytes.len() > 0u64 {
+        a.term_send.push_bytes(bytes.view_of())
+        if a.term.viewport_offset() > 0u64 { a.term.scroll(vt.ScrollTarget.Bottom) }
+    }
+}
+
+pub fn App.take_terminal_input(mut a: App) -> std.bytes.Bytes {
+    std.mem.replace(mut a.term_send, std.bytes.Bytes.new())
+}
+
+// ---------------------------------------------------------------------------
+// Input encoding
+// ---------------------------------------------------------------------------
+
+priv fn vt_key_from_code(code: u32, mods: u8) -> Option<vt.Key> {
+    if code == 0u32 { return .None }
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if code == terminal.KEY_TAB { return .Some(vt.Key.Tab) }
+    if code == terminal.KEY_ENTER || code == 13u32 { return .Some(vt.Key.Enter) }
+    if code == 10u32 || code == 8u32 || code == terminal.KEY_BACKSPACE { return .Some(vt.Key.Backspace) }
+    if code == terminal.KEY_ESCAPE { return .Some(vt.Key.Escape) }
+    if code == 32u32 { return .Some(vt.Key.Char(32u32)) }
+    if code == terminal.KEY_INSERT { return .Some(vt.Key.Insert) }
+    if code == terminal.KEY_DELETE { return .Some(vt.Key.Delete) }
+    if code == terminal.KEY_LEFT { return .Some(vt.Key.Left) }
+    if code == terminal.KEY_RIGHT { return .Some(vt.Key.Right) }
+    if code == terminal.KEY_UP { return .Some(vt.Key.Up) }
+    if code == terminal.KEY_DOWN { return .Some(vt.Key.Down) }
+    if code == terminal.KEY_HOME { return .Some(vt.Key.Home) }
+    if code == terminal.KEY_END { return .Some(vt.Key.End) }
+    if code == terminal.KEY_PAGE_UP { return .Some(vt.Key.PageUp) }
+    if code == terminal.KEY_PAGE_DOWN { return .Some(vt.Key.PageDown) }
+    if code >= terminal.KEY_F1 && code <= terminal.KEY_F1 + 34u32 {
+        return .Some(vt.Key.F(((code - terminal.KEY_F1) + 1u32).to_u8()))
+    }
+    if ctrl && code >= 1u32 && code <= 26u32 {
+        return .Some(vt.Key.Char(code + 96u32))
+    }
+    if code >= 32u32 && (code < 0xE000u32 || code > 0xF8FFu32) && code <= 0x10FFFFu32 {
+        if code >= 0xD800u32 && code <= 0xDFFFu32 { return .None }
+        return .Some(vt.Key.Char(code))
+    }
+    .None
+}
+
+pub fn handle_terminal_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool {
+    if kind != terminal.KEY_RELEASE && (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT | terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META)) == terminal.MOD_ALT && matches_letter(code, 'e') {
+        a.focus_editor()
+        return false
+    }
+    if !a.term_started || !a.term_open || !a.term_focus { return false }
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    let alt = (mods & terminal.MOD_ALT) != 0
+    let shift = (mods & terminal.MOD_SHIFT) != 0
+    if ctrl && shift && !alt && matches_letter(code, 'v') {
+        let text = a.clipboard.clone()
+        a.terminal_paste_text(text)
+        return false
+    }
+    let key_opt = vt_key_from_code(code, mods)
+    if key_opt is .None { return false }
+    let key = std.mem.replace(mut key_opt, .None)
+    let .Some(vk) = key else { return false }
+    let vmods = vt.KeyMods {
+        shift: shift,
+        alt: alt,
+        ctrl: ctrl,
+        super_key: false,
+        caps_lock: (mods & terminal.MOD_CAPS_LOCK) != 0,
+        num_lock: (mods & terminal.MOD_NUM_LOCK) != 0,
+        alt_side: .Either,
+    }
+    let action = if kind == terminal.KEY_REPEAT { vt.KeyAction.Repeat } else { vt.KeyAction.Press }
+    let text: str = if ctrl || alt {
+        ""
+    } else {
+        match vk {
+            .Char(cp) => if cp >= 32u32 { std.text.from_scalar(cp) } else { "" },
+            _ => "",
+        }
+    }
+    let ev: vt.KeyEvent = vt.KeyEvent {
+        key: vk,
+        mods: vmods,
+        action: action,
+        text: text,
+        shifted_key: .None,
+        base_layout_key: .None,
+    }
+    let bytes: std.bytes.Bytes = a.term.encode_key(ev, vt.OptionAsAlt.None)
+    if bytes.len() > 0u64 {
+        a.term_send.push_bytes(bytes.view_of())
+        if a.term.viewport_offset() > 0u64 { a.term.scroll(vt.ScrollTarget.Bottom) }
+    }
+    false
+}
+
+pub fn handle_terminal_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64, mods: u8) {
+    if !a.term_open || terminal_panel_h(a) == 0u64 { return }
+    if kind == terminal.MOUSE_PRESS {
+        a.term_focus = true
+        a.sidebar_focus = false
+        term_close_overlays(mut a)
+    }
+    if !a.term_focus { return }
+
+    let shift = (mods & terminal.MOD_SHIFT) != 0
+    let tracking = a.term.modes().mouse_tracking
+    let wants_mouse = !(tracking is vt.MouseTracking.None) && !shift && a.term_started
+    if wants_mouse && !(kind == terminal.MOUSE_LEAVE) {
+        let origin_x = editor_origin_x(a)
+        let top = 2u64 + code_view_h(a)
+        let content_rows = terminal_content_rows(a)
+        let content_cols = terminal_content_cols(a)
+        let x0 = origin_x + 1u64
+        let y0 = top + 1u64
+        let col = if x > x0 { std.num.min<u64>(x - x0, content_cols - 1u64) } else { 0u64 }
+        let row = if y > y0 { std.num.min<u64>(y - y0, content_rows - 1u64) } else { 0u64 }
+        let vmods = vt.KeyMods {
+            shift: shift,
+            alt: (mods & terminal.MOD_ALT) != 0,
+            ctrl: (mods & terminal.MOD_CTRL) != 0,
+            super_key: false,
+            caps_lock: (mods & terminal.MOD_CAPS_LOCK) != 0,
+            num_lock: (mods & terminal.MOD_NUM_LOCK) != 0,
+            alt_side: .Either,
+        }
+        let action = if kind == terminal.MOUSE_RELEASE {
+            vt.MouseAction.Release
+        } else if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE {
+            vt.MouseAction.Move
+        } else {
+            vt.MouseAction.Press
+        }
+        let mapped: Option<(vt.MouseButton, vt.MouseAction)> = if kind == terminal.MOUSE_SCROLL_UP {
+            .Some((vt.MouseButton.WheelUp, vt.MouseAction.Press))
+        } else if kind == terminal.MOUSE_SCROLL_DOWN {
+            .Some((vt.MouseButton.WheelDown, vt.MouseAction.Press))
+        } else if kind == terminal.MOUSE_SCROLL_LEFT {
+            .Some((vt.MouseButton.WheelLeft, vt.MouseAction.Press))
+        } else if kind == terminal.MOUSE_SCROLL_RIGHT {
+            .Some((vt.MouseButton.WheelRight, vt.MouseAction.Press))
+        } else {
+            let mb: vt.MouseButton = if button == 0u8 {
+                vt.MouseButton.Left
+            } else if button == 1u8 {
+                vt.MouseButton.Middle
+            } else if button == 2u8 {
+                vt.MouseButton.Right
+            } else if button >= 3u8 {
+                vt.MouseButton.Extra(button - 3u8)
+            } else {
+                vt.MouseButton.None
+            }
+            .Some((mb, action))
+        }
+        if mapped is .Some(pair) {
+            let me: vt.MouseEvent = vt.MouseEvent {
+                button: pair.0,
+                action: pair.1,
+                mods: vmods,
+                col: col,
+                row: row,
+                px_x: 0u32,
+                px_y: 0u32,
+            }
+            let bytes: std.bytes.Bytes = a.term.encode_mouse(me)
+            if bytes.len() > 0u64 { a.term_send.push_bytes(bytes.view_of()) }
+            return
+        }
+    }
+
+    if kind == terminal.MOUSE_SCROLL_UP {
+        a.term.scroll(vt.ScrollTarget.Delta(3i64))
+        a.refresh_terminal_snapshot()
+    } else if kind == terminal.MOUSE_SCROLL_DOWN {
+        a.term.scroll(vt.ScrollTarget.Delta(-3i64))
+        a.refresh_terminal_snapshot()
+    } else if kind == terminal.MOUSE_PRESS {
+        a.refresh_terminal_snapshot()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot rendering
+// ---------------------------------------------------------------------------
+
+priv fn vt_color_term(c: vt.Color, fallback: terminal.Color) -> terminal.Color {
+    match c {
+        .Default => fallback,
+        .Indexed(idx) => if idx < 16u8 { terminal.ansi(idx) } else { terminal.palette(idx) },
+        .Rgb { r, g, b } => {
+            let rgb24: u32 = (r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()
+            terminal.hex_color(rgb24)
+        },
+    }
+}
+
+priv fn vt_attr_term(st: vt.Style) -> terminal.Attr {
+    let a: terminal.Attr = terminal.ATTR_NONE
+    if st.has_attr(vt.ATTR_BOLD) { a = terminal.attr_with(a, terminal.ATTR_BOLD) }
+    if st.has_attr(vt.ATTR_DIM) { a = terminal.attr_with(a, terminal.ATTR_DIM) }
+    if st.has_attr(vt.ATTR_ITALIC) { a = terminal.attr_with(a, terminal.ATTR_ITALIC) }
+    if st.has_attr(vt.ATTR_BLINK) { a = terminal.attr_with(a, terminal.ATTR_BLINK) }
+    if st.has_attr(vt.ATTR_HIDDEN) { a = terminal.attr_with(a, terminal.ATTR_HIDDEN) }
+    if st.has_attr(vt.ATTR_STRIKE) { a = terminal.attr_with(a, terminal.ATTR_STRIKE) }
+    if st.has_attr(vt.ATTR_OVERLINE) { a = terminal.attr_with(a, terminal.ATTR_OVERLINE) }
+    match st.underline {
+        .None => (),
+        .Curly => { a = terminal.attr_with(a, terminal.ATTR_UNDERCURL) },
+        .Single | .Double | .Dotted | .Dashed => { a = terminal.attr_with(a, terminal.ATTR_UNDERLINE) },
+    }
+    a
+}
+
+priv fn vt_style_term(st: vt.Style, p: Palette) -> terminal.Style {
+    let rev = st.has_attr(vt.ATTR_REVERSE)
+    let fg = if rev {
+        vt_color_term(st.bg(), p.bg)
+    } else {
+        vt_color_term(st.fg(), p.fg)
+    }
+    let bg = if rev {
+        vt_color_term(st.fg(), p.fg)
+    } else {
+        vt_color_term(st.bg(), p.bg)
+    }
+    terminal.Style { fg: fg, bg: bg, attr: vt_attr_term(st) }
+}
+
+pub fn paint_terminal_panel(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
+    let ph = terminal_panel_h(a)
+    if ph == 0u64 || ex + 1u64 >= g.cols || height < 3u64 { return }
+    let top = height - 1u64 - ph
+    if top < 2u64 { return }
+    let pw = g.cols - ex
+    if pw < 2u64 { return }
+    let p = a.palette.clone()
+    let hbg = p.header_bg
+    let bcol = if a.term_focus { p.accent } else { p.border }
+
+    fill_bg(mut g, ex, top, pw, ph, p.bg)
+    fill_bg(mut g, ex, top, pw, 1u64, hbg)
+    fill_bg(mut g, ex, top + ph - 1u64, pw, 1u64, hbg)
+    terminal.hline(mut g, ex + 1u64, top, pw - 2u64, terminal.Border.Single, sty(bcol, hbg))
+    terminal.hline(mut g, ex + 1u64, top + ph - 1u64, pw - 2u64, terminal.Border.Single, sty(bcol, hbg))
+    put_ch(mut g, ex, top, "┌", sty(bcol, hbg))
+    put_ch(mut g, g.cols - 1u64, top, "┐", sty(bcol, hbg))
+    put_ch(mut g, ex, top + ph - 1u64, "└", sty(bcol, hbg))
+    put_ch(mut g, g.cols - 1u64, top + ph - 1u64, "┘", sty(bcol, hbg))
+
+    let label: str = if a.term_title.len() > 0u64 {
+        a.term_title.clone()
+    } else if a.term_shell_label.len() > 0u64 {
+        a.term_shell_label.clone()
+    } else {
+        "shell"
+    }
+    let title: str = if a.term_exited {
+        "terminal · ${a.term_exit_label} · restart ctrl+shift+backtick"
+    } else if !a.term_started {
+        "terminal · starting…"
+    } else {
+        "terminal · ${label}"
+    }
+    let hint: str = if a.term_exited {
+        "ctrl+t hide"
+    } else if a.term_focus {
+        "ctrl+t hide · alt+e editor"
+    } else {
+        "click or ctrl+t focus"
+    }
+    let _ = terminal.put_str_clipped(mut g, ex + 2u64, top, pw - 4u64, title, sty_bold(if a.term_focus { p.accent } else { p.fg_muted }, hbg))
+    let hw = std.text.str_width(hint)
+    if pw > hw + 8u64 {
+        put_ch(mut g, g.cols - hw - 2u64, top, hint, sty(p.fg_faint, hbg))
+    }
+
+    let content_rows = ph - 2u64
+    let content_cols = if pw > 2u64 { pw - 2u64 } else { 0u64 }
+    let x0 = ex + 1u64
+    let y0 = top + 1u64
+    let row_count = a.term_snapshot.rows.len()
+    if content_cols > 0u64 && content_rows > 0u64 {
+        let v: u64 = 0
+        while v < content_rows {
+            let sy = y0 + v
+            fill_bg(mut g, x0, sy, content_cols, 1u64, p.bg)
+            if v < row_count {
+                let row = a.term_snapshot.rows[v]
+                for span in row.bg_spans {
+                    let s0 = std.num.min<u64>(span.start_col, content_cols)
+                    let s1 = std.num.min<u64>(span.end_col, content_cols)
+                    if s1 > s0 {
+                        fill_bg(mut g, x0 + s0, sy, s1 - s0, 1u64, vt_color_term(span.color, p.bg))
+                    }
+                }
+                for run in row.runs {
+                    if run.start_col >= content_cols { break }
+                    let s0 = run.start_col
+                    let s1 = std.num.min<u64>(run.end_col, content_cols)
+                    if s1 > s0 {
+                        let ts = vt_style_term(run.style, p)
+                        let _ = terminal.put_str_clipped(mut g, x0 + s0, sy, s1 - s0, run.text, ts)
+                    }
+                }
+            }
+            put_ch(mut g, ex, sy, "│", sty(bcol, p.bg))
+            put_ch(mut g, g.cols - 1u64, sy, "│", sty(bcol, p.bg))
+            v += 1
+        }
+    }
+
+    if a.term_focus && a.term_started && !a.term_exited {
+        match a.term_snapshot.cursor {
+            .Visible { row, col, .. } => {
+                if row < content_rows && col < content_cols {
+                    terminal.set_cursor(mut g, x0 + col, y0 + row, true)
+                } else {
+                    terminal.hide_cursor(mut g)
+                }
+            },
+            .Hidden | .ScrolledAway => terminal.hide_cursor(mut g),
+        }
+    } else {
+        terminal.hide_cursor(mut g)
+    }
+}

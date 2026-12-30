@@ -33,8 +33,11 @@ pub fn code_view_w(a: App) -> u64 {
     if a.cols > cx { a.cols - cx } else { 0 }
 }
 
+/// Height of the code pane in rows (Trail Bar, editor, and Ribbon excluded).
 pub fn code_view_h(a: App) -> u64 {
-    if a.rows > 3 { a.rows - 3 } else { 0 }
+    let full = if a.rows > 3 { a.rows - 3 } else { 0 }
+    let th = terminal_panel_h(a)
+    if full > th { full - th } else { full }
 }
 
 pub fn fkey(n: u64) -> u32 {
@@ -109,6 +112,18 @@ pub struct App {
     pub hover_text: str = ""
     pub lsp_status: str = ""
     pub diagnostics: Map<str, Vec<DiagEntry>> = Map.new()
+    pub term_open: bool = false
+    pub term_focus: bool = false
+    pub term_started: bool = false
+    pub term_spawn_req: bool = false
+    pub term_restart_req: bool = false
+    pub term_exited: bool = false
+    pub term_exit_label: str = ""
+    pub term_shell_label: str = ""
+    pub term_title: str = ""
+    pub term: vt.Terminal = vt.Terminal.new(1u64, 1u64)
+    pub term_snapshot: vt.Snapshot = vt.Snapshot.empty()
+    pub term_send: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 pub fn App.new(root: str) -> App {
@@ -119,6 +134,7 @@ pub fn App.resize(mut a: App, cols: u64, rows: u64) {
     if a.cols == cols && a.rows == rows { return }
     a.cols = cols
     a.rows = rows
+    a.sync_terminal_size()
     let vh = code_view_h(a)
     let k: u64 = 0
     while k < a.buffers.len() {
@@ -136,6 +152,7 @@ pub fn App.focus_sidebar(mut a: App) needs { std.sys.Fs } {
         a.sidebar.rebuild()
     }
     a.sidebar_focus = true
+    a.term_focus = false
     a.status = ""
     a.close_armed = false
     a.thumb_active = false
@@ -144,6 +161,7 @@ pub fn App.focus_sidebar(mut a: App) needs { std.sys.Fs } {
 
 pub fn App.focus_editor(mut a: App) {
     a.sidebar_focus = false
+    a.term_focus = false
     a.side_prompt_mode = 0
     a.side_delete_armed = false
     a.status = ""
@@ -187,6 +205,7 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
         if a.buffers[i].path == abs {
             a.active = i
             a.sidebar_focus = false
+            a.term_focus = false
             a.status = ""
             a.close_armed = false
             a.ensure_active_visible()
@@ -227,9 +246,14 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
         }
     }
     let b = Buffer.new(abs, text)
+    match file_stamp_at(abs) {
+        .Some(st) => b.disk_stamp = st,
+        .None => (),
+    }
     a.buffers.push(move b)
     a.active = a.buffers.len() - 1
     a.sidebar_focus = false
+    a.term_focus = false
     a.status = ""
     a.close_armed = false
     a.ensure_active_visible()
@@ -279,6 +303,11 @@ pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
     match (try std.sys.Fs.write(path, std.bytes.of_str(text))) {
         .Ok(_) => {
             a.buffers[i].mark_saved()
+            match file_stamp_at(path) {
+                .Some(st) => a.buffers[i].disk_stamp = st,
+                .None => a.buffers[i].disk_stamp = FileStamp {},
+            }
+            a.buffers[i].conflict_stamp = FileStamp {}
             if a.sidebar.visible { a.sidebar.rebuild() }
             a.status = "saved ${nm}"
             true
@@ -288,6 +317,55 @@ pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
             false
         },
     }
+}
+
+/// Polls every open buffer's file metadata and reloads clean buffers when their file
+/// changed externally. Unsaved buffers keep their edits and surface a conflict status.
+pub fn App.poll_external_changes(mut a: App) -> bool needs { std.sys.Fs } {
+    let changed = false
+    let i: u64 = 0
+    while i < a.buffers.len() {
+        let path = a.buffers[i].path.clone()
+        let st_opt = file_stamp_at(path)
+        if st_opt is .Some(st) && st != a.buffers[i].disk_stamp {
+            let opt: Option<str> = try std.sys.Fs.read_text(path)
+            if opt is .Some(raw) {
+                let external = raw.replace("\r\n", "\n")
+                let current = a.buffers[i].doc.to_str()
+                let nm = a.buffers[i].display_name()
+                if external == current {
+                    a.buffers[i].saved_text = external.clone()
+                    a.buffers[i].dirty_rev = a.buffers[i].doc.rev()
+                    a.buffers[i].dirty_cache = false
+                    a.buffers[i].disk_stamp = st
+                    a.buffers[i].conflict_stamp = FileStamp {}
+                    changed = true
+                } else if a.buffers[i].is_dirty() {
+                    if a.buffers[i].conflict_stamp != st {
+                        a.buffers[i].conflict_stamp = st
+                        a.status = "external change on disk for ${nm} — unsaved edits kept"
+                        changed = true
+                    }
+                } else {
+                    a.buffers[i].reload_text(external, st)
+                    if i == a.active {
+                        a.hover_open = false
+                        a.close_completion()
+                        a.ensure_active_visible()
+                    }
+                    a.status = "reloaded ${nm} from disk"
+                    changed = true
+                }
+            } else if a.buffers[i].conflict_stamp != st {
+                let nm = a.buffers[i].display_name()
+                a.buffers[i].conflict_stamp = st
+                a.status = "external change unreadable for ${nm} (buffer kept)"
+                changed = true
+            }
+        }
+        i += 1
+    }
+    changed
 }
 
 pub fn App.close_active(mut a: App) needs { std.sys.Fs } {
@@ -720,6 +798,10 @@ priv fn delete_selected_sidebar_file(mut a: App) needs { std.sys.Fs } {
 // ---------------------------------------------------------------------------
 
 pub fn App.handle_paste_text(mut a: App, raw_text: str) needs { std.sys.Fs } {
+    if a.term_open && a.term_focus {
+        a.terminal_paste_text(raw_text)
+        return
+    }
     if a.cmd_open {
         a.cmd_query.push(raw_text.replace("\n", "").replace("\r", ""))
         a.cmd_refresh()
@@ -768,11 +850,16 @@ pub fn App.handle_paste_text(mut a: App, raw_text: str) needs { std.sys.Fs } {
 // ---------------------------------------------------------------------------
 
 pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs { std.sys.Fs, std.sys.Process } {
-    if kind == terminal.KEY_RELEASE { return false }
     let alt = (mods & terminal.MOD_ALT) != 0
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     let shift = (mods & terminal.MOD_SHIFT) != 0
     let extra = (mods & (terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META)) != 0
+    if kind == terminal.KEY_RELEASE {
+        if a.term_open && a.term_focus && !a.cmd_open && a.side_prompt_mode == 0 && !a.lens_open {
+            return handle_terminal_key(mut a, code, mods, kind)
+        }
+        return false
+    }
 
     if a.cmd_open {
         return handle_cmd_key(mut a, code, ctrl, alt, shift, extra)
@@ -787,6 +874,14 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         a.open_command_palette()
         return false
     }
+    if ctrl && !alt && !extra && ((code == '`' || code == '~') || (!shift && matches_letter(code, 't') && !(a.term_open && a.term_focus))) {
+        if shift || code == '~' {
+            a.restart_terminal()
+        } else {
+            a.toggle_terminal()
+        }
+        return false
+    }
     if a.lens_open {
         a.close_completion()
         return handle_lens_key(mut a, code, ctrl, alt, shift, extra)
@@ -795,6 +890,9 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
     if ctrl && matches_letter(code, 'q') {
         a.close_completion()
         return a.request_quit()
+    }
+    if a.term_open && a.term_focus {
+        return handle_terminal_key(mut a, code, mods, kind)
     }
     if !extra && (code == fkey(6) || (ctrl && matches_letter(code, 'o')) || (alt && matches_letter(code, 'e') && !ctrl)) {
         a.quit_armed = false
@@ -1454,6 +1552,9 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
 
     if kind == terminal.MOUSE_RELEASE {
         a.mouse_dragging = false
+        if a.term_open && a.term_focus && terminal_panel_h(a) > 0 {
+            handle_terminal_mouse(mut a, kind, button, x, y, mods)
+        }
         return
     }
     if a.side_prompt_mode != 0 {
@@ -1540,6 +1641,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
                 }
                 a.active = k
                 a.sidebar_focus = false
+                a.term_focus = false
                 a.close_armed = false
                 a.status = ""
                 a.ensure_active_visible()
@@ -1564,6 +1666,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
         if kind == terminal.MOUSE_PRESS && button == 0 {
             if y < 2 {
                 a.sidebar_focus = true
+                a.term_focus = false
                 return
             }
             if y >= a.rows - 1 { return }
@@ -1571,6 +1674,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
             if idx < a.sidebar.rows.len() {
                 a.sidebar.sel = idx
                 a.sidebar_focus = true
+                a.term_focus = false
                 let r_path = a.sidebar.rows[idx].path.clone()
                 let r_is_dir = a.sidebar.rows[idx].is_dir
                 if r_is_dir {
@@ -1583,6 +1687,11 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
                 }
             }
         }
+        return
+    }
+
+    if a.term_open && terminal_panel_h(a) > 0 && x >= ex && y >= 2 + code_view_h(a) && y < 2 + code_view_h(a) + terminal_panel_h(a) {
+        handle_terminal_mouse(mut a, kind, button, x, y, mods)
         return
     }
 
@@ -1605,6 +1714,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
         let pos = a.buffers[i].byte_at_view_x(li, vx)
         a.buffers[i].set_caret(pos, (mods & terminal.MOD_SHIFT) != 0)
         a.sidebar_focus = false
+        a.term_focus = false
         a.close_armed = false
         a.status = ""
         a.mouse_dragging = true

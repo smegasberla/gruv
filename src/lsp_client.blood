@@ -407,7 +407,7 @@ fn maybe_request_semantic_tokens(mut l: LspClient, idx: u64, a: App) {
     let txt = b.doc.to_str()
     let h = text_hash_mod(txt)
     let last = l.metas[idx].sem_last_hash.get(b.path.clone()) ?? 0u64
-    if last == h && b.sem_rev == b.doc.rev() { return }
+    if last == h && !b.sem_tokens.is_empty() { return }
     let uri = json_quote(uri_for_path(b.path))
     let params = "{\"textDocument\":{\"uri\":${uri}}}"
     let id = send_req(mut l, idx, "textDocument/semanticTokens/full", params)
@@ -666,7 +666,6 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
                             if text_hash_mod(txt) == req_hash {
                                 let toks = decode_semantic_tokens(txt, legend, data, sem_enc)
                                 a.buffers[bi].sem_tokens = move toks
-                                a.buffers[bi].sem_rev = a.buffers[bi].doc.rev()
                                 l.metas[idx].sem_last_hash.insert(req_path.clone(), req_hash)
                                 mut_matched = true
                             }
@@ -748,7 +747,6 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
         a.lsp_restart_req = false
         for bi in 0..a.buffers.len() {
             a.buffers[bi].sem_tokens.clear()
-            a.buffers[bi].sem_rev = std.u64.MAX
         }
         lsp_stop_all_children(mut l)
         l.dead_keys = Map.new()
@@ -771,7 +769,6 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
             for bi in 0..a.buffers.len() {
                 if lsp_spec_for_path(a.buffers[bi].path).key == key3 {
                     a.buffers[bi].sem_tokens.clear()
-                    a.buffers[bi].sem_rev = std.u64.MAX
                 }
             }
             match l.children.try_remove(i) {

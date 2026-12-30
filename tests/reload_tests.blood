@@ -1,0 +1,93 @@
+namespace gruv
+
+test "clean buffer reloads external disk changes and preserves caret line and column" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-reload")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("note.prism")?
+        std.sys.write_text(path, "line one\nline two\nline three\n")?
+        let app = App.new(td.path())
+        assert app.open_path(path)
+        assert !app.poll_external_changes()
+        let pos = app.buffers[0].doc.to_str().find("two") ?? 0
+        app.buffers[0].set_caret(pos + 1, false)
+        let want_line = app.buffers[0].line_of(app.buffers[0].caret)
+        let want_col = app.buffers[0].caret_view_x()
+
+        std.sys.write_text(path, "line one\r\nLINE TWO EXT\r\nline three\r\n")?
+        assert app.poll_external_changes()
+        assert app.buffers[0].doc.to_str() == "line one\nLINE TWO EXT\nline three\n"
+        assert !app.buffers[0].is_dirty()
+        assert app.buffers[0].saved_text == "line one\nLINE TWO EXT\nline three\n"
+        assert app.status.contains("reloaded")
+        assert app.buffers[0].disk_stamp == (file_stamp_at(path) ?? FileStamp {})
+        assert app.buffers[0].line_of(app.buffers[0].caret) == want_line
+        assert app.buffers[0].caret_view_x() == want_col
+        assert !app.poll_external_changes()
+    }
+}
+
+test "own save refreshes the disk stamp without triggering a reload" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-reload-save")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("note.blood")?
+        std.sys.write_text(path, "alpha\n")?
+        let app = App.new(td.path())
+        assert app.open_path(path)
+        assert app.buffers[0].insert_text("beta\n")
+        assert app.save_active()
+        assert !app.buffers[0].is_dirty()
+        assert app.status.contains("saved")
+        assert !app.poll_external_changes()
+        assert app.status.contains("saved")
+        assert app.buffers[0].doc.to_str() == "beta\nalpha\n"
+        assert std.sys.Fs.read_text(path)? == "beta\nalpha\n"
+    }
+}
+
+test "dirty buffer keeps unsaved edits on external change and reloads after undo" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-reload-dirty")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("note.blood")?
+        std.sys.write_text(path, "original\n")?
+        let app = App.new(td.path())
+        assert app.open_path(path)
+        assert app.buffers[0].insert_text("local ")
+        assert app.buffers[0].is_dirty()
+
+        std.sys.write_text(path, "external content\n")?
+        assert app.poll_external_changes()
+        assert app.buffers[0].doc.to_str() == "local original\n"
+        assert app.buffers[0].is_dirty()
+        assert app.status.contains("external change")
+        assert !app.poll_external_changes()
+
+        assert app.buffers[0].undo()
+        assert app.buffers[0].doc.to_str() == "original\n"
+        assert !app.buffers[0].is_dirty()
+        assert app.poll_external_changes()
+        assert app.buffers[0].doc.to_str() == "external content\n"
+        assert !app.buffers[0].is_dirty()
+        assert app.status.contains("reloaded")
+    }
+}
+
+test "buffer created for a missing file reloads once another tool creates it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-reload-create")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("new.txt")?
+        let app = App.new(td.path())
+        assert app.open_path(path)
+        assert app.buffers.len() == 1
+        assert app.buffers[0].doc.to_str() == ""
+        assert !app.buffers[0].is_dirty()
+        std.sys.write_text(path, "created elsewhere\n")?
+        assert app.poll_external_changes()
+        assert app.buffers[0].doc.to_str() == "created elsewhere\n"
+        assert !app.buffers[0].is_dirty()
+        assert app.status.contains("reloaded")
+    }
+}

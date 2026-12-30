@@ -3,7 +3,7 @@ namespace gruv
 pub fn main() -> u8 {
     provide {
         std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live,
-        std.sys.SystemEnv, terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+        std.sys.SystemEnv, terminal.HostSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup,
     } {
         std.sys.Process.ignore_sigpipe()
         run_gruv()
@@ -17,7 +17,7 @@ priv fn flush_system_clipboard(mut host: terminal.Host, app: App) needs { termin
     let _ = host.write(frame)
 }
 
-pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup } {
     let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
     let args: Vec<str> = std.os.args()
     match parse_args(args) {
@@ -38,7 +38,7 @@ pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.
     }
 }
 
-priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup } {
     let app = App.new(root)
     app.sidebar.rebuild()
     app.load_custom_themes_at_start()
@@ -52,6 +52,8 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     }
     let ws: terminal.Winsize = host.size()
     let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), cfg)
+    // Some terminal emulators reset the column on LF; explicit vertical moves avoid that.
+    rt.enc.lf = false
     rt.note_host_size(ws)
     rt.set_cursor_shape(terminal.CursorShape.Bar)
     app.resize(rt.cols.to_u64(), rt.rows.to_u64())
@@ -69,9 +71,64 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     let pg = PasteGuard {}
     let dirty = true
     let done = false
+    let last_disk_poll = host.now()
+    let thost: TermHost = TermHost {}
+    let term_rows: u64 = 0u64
+    let term_cols: u64 = 0u64
 
     loop {
         if !host.is_tty() || done { break }
+        if app.term_spawn_req || app.term_restart_req {
+            let restarting = app.term_restart_req
+            app.term_spawn_req = false
+            app.term_restart_req = false
+            start_terminal(mut app, mut thost, restarting)
+            term_rows = 0u64
+            term_cols = 0u64
+            dirty = true
+        }
+        if app.term_open {
+            let tr = std.num.max<u64>(1u64, terminal_content_rows(app))
+            let tc = std.num.max<u64>(1u64, terminal_content_cols(app))
+            if tr != term_rows || tc != term_cols {
+                term_rows = tr
+                term_cols = tc
+                let _ = thost.resize_shell(tr, tc)
+                dirty = true
+            }
+        }
+        let term_in = app.take_terminal_input()
+        if term_in.len() > 0u64 {
+            thost.queue_input(term_in.view_of())
+        }
+        if thost.has_session() {
+            let _ = thost.flush_input()
+            let term_out: std.bytes.Bytes = std.bytes.Bytes.new()
+            let eof_seen = false
+            let polling = true
+            let spin = 0u64
+            while polling && spin < 16u64 {
+                match thost.poll_output(mut term_out) {
+                    .Data => (),
+                    .Pending => polling = false,
+                    .Eof => {
+                        eof_seen = true
+                        polling = false
+                    },
+                }
+                spin += 1u64
+            }
+            if term_out.len() > 0u64 {
+                app.term_feed(term_out.view_of())
+                if app.term_open { app.refresh_terminal_snapshot() }
+                dirty = true
+            }
+            if eof_seen {
+                let exit_label = thost.end_session()
+                app.term_session_exited(exit_label)
+                dirty = true
+            }
+        }
         if rt.modes.want != 0u8 {
             if !host.apply(mut rt.modes) { break }
         }
@@ -95,7 +152,13 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
 
         let kd0: u64 = rt.keys.deadline
         let now_ns = host.now()
-        let poll_ms: u64 = if lsp.metas.len() > 0 || app.comp_explicit_now || app.comp_auto_now { 25000000u64 } else { 60000000u64 }
+        let poll_ms: u64 = if app.term_open && app.term_started {
+            10000000u64
+        } else if lsp.metas.len() > 0 || app.comp_explicit_now || app.comp_auto_now {
+            25000000u64
+        } else {
+            60000000u64
+        }
         let pdl = now_ns + poll_ms
         let kd: u64 = if kd0 == 0 || pdl < kd0 { pdl } else { kd0 }
         host.sync_input_deadline(kd)
@@ -127,11 +190,34 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
         }
         let lsp_dirty = lsp.tick(mut app)
         if lsp_dirty { dirty = true }
+        let poll_now = host.now()
+        if poll_now >= last_disk_poll + 200000000u64 {
+            last_disk_poll = poll_now
+            if app.poll_external_changes() { dirty = true }
+        }
         if rt.is_dirty() { dirty = true }
     }
     app.save_session()
+    TermHost.dispose(move thost)
     lsp.shutdown()
     terminal.Host.close(move host).to_u8()
+}
+
+priv fn start_terminal(mut app: App, mut thost: TermHost, restarting: bool) needs { pty.PtySys, std.sys.Env, std.os.Libc } {
+    if restarting || thost.has_session() { thost.close_kill() }
+    let is_windows = std.os.target_os() == 2u8
+    let spec = resolve_shell(is_windows)
+    let label = spec.label.clone()
+    let rows = std.num.max<u64>(1u64, terminal_content_rows(app))
+    let cols = std.num.max<u64>(1u64, terminal_content_cols(app))
+    let cwd = app.sidebar.root.clone()
+    let ok = thost.spawn(spec, cwd, rows, cols)
+    if ok {
+        app.term_session_started(label)
+    } else {
+        app.term_session_exited("spawn failed")
+        app.status = "terminal failed to start (${label})"
+    }
 }
 
 priv fn step_raw(mut app: App, mut rt: tui.Runtime<u8>, bytes: [u8], is_report: bool, now: u64, mut events: Vec<terminal.Event>) -> bool needs { std.sys.Fs, std.sys.Process } {

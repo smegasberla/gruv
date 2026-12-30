@@ -16,6 +16,8 @@ pub fn command_catalog() -> Vec<CmdDef> {
     out.push(mk_cmd(14, "Code: IntelliSense Completion", "LSP", "ctrl+space"))
     out.push(mk_cmd(15, "Code: Show Hover Documentation", "LSP", "ctrl+k"))
     out.push(mk_cmd(16, "Code: Go to Definition", "LSP", "f12"))
+    out.push(mk_cmd(25, "Terminal: Toggle Panel", "Terminal", "ctrl+t / ctrl+backtick"))
+    out.push(mk_cmd(26, "Terminal: Restart Shell", "Terminal", "ctrl+shift+backtick"))
     out.push(mk_cmd(1, "Sidebar: Focus File Explorer", "View", "ctrl+o"))
     out.push(mk_cmd(3, "File: Quick Open File", "File", "ctrl+p"))
     out.push(mk_cmd(8, "Edit: Find and Replace", "Edit", "ctrl+f"))
@@ -135,6 +137,8 @@ pub fn App.run_command(mut a: App, id: u64) -> bool needs { std.sys.Fs } {
         a.cancel_theme_preview()
     }
     if id == 24 { return a.request_quit() }
+    if id == 25 { a.toggle_terminal(); return false }
+    if id == 26 { a.restart_terminal(); return false }
     if id == 1 { a.focus_sidebar(); return false }
     if id == 2 { a.toggle_sidebar_visible(); return false }
     if id == 3 { a.open_lens(); return false }

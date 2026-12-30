@@ -21,7 +21,6 @@ pub fn Buffer.refresh_language(mut b: Buffer, path: str) {
     b.custom_states.clear()
     b.custom_states.push(0u64)
     b.sem_tokens.clear()
-    b.sem_rev = std.u64.MAX
     b.lexed_upto = 1
     b.dirty_from = 0
     b.ensure_checkpoints(b.line_count())
@@ -39,7 +38,7 @@ pub fn Buffer.lex_line_spans(mut b: Buffer, li: u64, line: str, mut out: Vec<syn
         let lx = if li < b.checkpoints.len() { b.checkpoints[li] } else { syntax.start(lang_syntax_hint(b.lang_id)) }
         syntax.lex_line(mut lx, line, mut out)
     }
-    if b.sem_rev == b.doc.rev() && !b.sem_tokens.is_empty() {
+    if !b.sem_tokens.is_empty() {
         let sem_line = semantic_tokens_for_line(b.sem_tokens, li)
         if !sem_line.is_empty() {
             let base: Vec<syntax.Span> = []
@@ -47,6 +46,82 @@ pub fn Buffer.lex_line_spans(mut b: Buffer, li: u64, line: str, mut out: Vec<syn
             overlay_semantic_tokens(base, sem_line, line.len(), mut out)
         }
     }
+}
+
+/// Shifts existing semantic-token spans across a document splice before line caches
+/// sync, keeping unaffected lines highlighted while a fresh server response is pending.
+/// Single-line splices adjust spans around the edit; multiline splices drop tokens on
+/// the touched line range and shift the following line numbers.
+pub fn Buffer.remap_sem_tokens_after_edit(mut b: Buffer, delta: ui.doc.EditDelta) {
+    if b.sem_tokens.is_empty() || b.line_starts.is_empty() { return }
+    let at = delta.at
+    let del_len = delta.deleted_len
+    let ins_len = delta.inserted_len
+    let l0 = b.line_of(at)
+    let del_end = std.u64.saturating_add(at, del_len)
+    let l_end = if del_len == 0 { l0 } else { b.line_of(del_end) }
+    let new_text = b.doc.text()
+    let ins_end = std.num.min<u64>(std.u64.saturating_add(at, ins_len), new_text.len())
+    let ins_nl: u64 = 0
+    let bi = at
+    while bi < ins_end {
+        if new_text.byte(bi) == 10u8 { ins_nl += 1 }
+        bi += 1
+    }
+    let del_nl = if l_end > l0 { l_end - l0 } else { 0 }
+    let multiline = del_nl > 0 || ins_nl > 0
+    let line_shift: i64 = ins_nl.to_i64() - del_nl.to_i64()
+    let c0 = if l0 < b.line_starts.len() { at - b.line_starts[l0] } else { 0 }
+    let kept: Vec<SemanticToken> = []
+    for tok in b.sem_tokens {
+        if tok.line < l0 {
+            kept.push(tok)
+            continue
+        }
+        if multiline {
+            if tok.line > l_end {
+                let nl = tok.line.to_i64() + line_shift
+                let safe_line = if nl < 0 { 0 } else { nl.to_u64() }
+                kept.push(SemanticToken { line: safe_line, start: tok.start, end: tok.end, tone: tok.tone })
+            }
+            continue
+        }
+        if tok.line != l0 {
+            kept.push(tok)
+            continue
+        }
+        if tok.end <= c0 {
+            kept.push(tok)
+            continue
+        }
+        if del_len == 0 {
+            if tok.start >= c0 {
+                kept.push(SemanticToken {
+                    line: tok.line,
+                    start: tok.start + ins_len,
+                    end: tok.end + ins_len,
+                    tone: tok.tone,
+                })
+            } else if tok.start < c0 && tok.end > c0 {
+                kept.push(SemanticToken {
+                    line: tok.line,
+                    start: tok.start,
+                    end: tok.end + ins_len,
+                    tone: tok.tone,
+                })
+            }
+            continue
+        }
+        let del_after = std.u64.saturating_add(c0, del_len)
+        if tok.start >= del_after {
+            let ns_i = tok.start.to_i64() + (ins_len.to_i64() - del_len.to_i64())
+            let ne_i = tok.end.to_i64() + (ins_len.to_i64() - del_len.to_i64())
+            let ns = if ns_i < 0 { 0 } else { ns_i.to_u64() }
+            let ne = if ne_i < 0 { 0 } else { ne_i.to_u64() }
+            kept.push(SemanticToken { line: tok.line, start: ns, end: ne, tone: tok.tone })
+        }
+    }
+    b.sem_tokens = move kept
 }
 
 priv fn is_word_byte(c: u8) -> bool {
@@ -114,6 +189,40 @@ priv fn truncate_lx(mut v: Vec<syntax.Lexer>, keep: u64) {
     }
 }
 
+@derive(Copy, Eq, Show)
+pub struct FileStamp {
+    pub present: bool = false
+    pub len: u64 = 0
+    pub modified_ns: i64 = 0
+    pub changed_ns: i64 = 0
+    pub dev: u64 = 0
+    pub inode: u64 = 0
+    pub inode_hi: u64 = 0
+}
+
+/// Current metadata identity for a regular file, or `.None` when unavailable.
+pub fn file_stamp_at(path: str) -> Option<FileStamp> needs { std.sys.Fs } {
+    let stamp: Option<FileStamp> = try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if st.kind != std.sys.FileKind.File {
+            .None
+        } else {
+            .Some(FileStamp {
+                present: true,
+                len: st.len,
+                modified_ns: st.modified.ns,
+                changed_ns: st.changed.ns,
+                dev: st.dev,
+                inode: st.inode,
+                inode_hi: st.inode_hi,
+            })
+        }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    stamp
+}
+
 /// One open document in Gruv: ui.doc.Document plus view/selection state and lazy
 /// syntax.Lexer checkpoints so painting only lexes lines near the viewport.
 @derive(Copy)
@@ -147,7 +256,8 @@ pub struct Buffer {
     pub indent: u64 = 4
     pub sel_stack: Vec<u64> = []
     pub sem_tokens: Vec<SemanticToken> = []
-    pub sem_rev: u64 = std.u64.MAX
+    pub disk_stamp: FileStamp = FileStamp {}
+    pub conflict_stamp: FileStamp = FileStamp {}
 }
 
 pub fn Buffer.new(path: str, text: str) -> Buffer {
@@ -172,7 +282,6 @@ pub fn Buffer.new(path: str, text: str) -> Buffer {
     b.custom_states.clear()
     b.custom_states.push(0u64)
     b.sem_tokens.clear()
-    b.sem_rev = std.u64.MAX
     b.lexed_upto = 1
     b.goal_col = 0
     b.saved_text = text.clone()
@@ -201,6 +310,53 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
     b.saved_text = b.doc.to_str()
     b.dirty_rev = b.doc.rev()
     b.dirty_cache = false
+}
+
+priv fn pos_line_col(b: Buffer, pos: u64) -> (u64, u64) {
+    let li = b.line_of(pos)
+    let (ls, _) = b.line_bounds(li)
+    (li, text_width_between(b.doc.text(), ls, pos))
+}
+
+/// Replaces the document with externally changed disk text, preserving the caret's
+/// line/view-column position as far as the new content allows and clearing undo history.
+pub fn Buffer.reload_text(mut b: Buffer, new_text: str, stamp: FileStamp) {
+    b.sync_lines()
+    let had_sel = b.has_selection()
+    let (caret_li, caret_x) = pos_line_col(b, b.caret)
+    let (anchor_li, anchor_x) = if had_sel { pos_line_col(b, b.anchor) } else { (caret_li, caret_x) }
+    b.doc = ui.doc.Document.new(new_text.clone(), ui.doc.HistoryLimit { edits: 512, bytes: 16_777_216 })
+    b.cached_rev = std.u64.MAX
+    b.line_starts.clear()
+    b.dirty_from = 0
+    b.lexed_upto = 1
+    b.checkpoints.clear()
+    b.checkpoints.push(syntax.start(lang_syntax_hint(b.lang_id)))
+    b.custom_states.clear()
+    b.custom_states.push(0u64)
+    b.sem_tokens.clear()
+    b.sync_lines()
+    let nlines = b.line_count()
+    let cl = if nlines > 0 { std.num.min<u64>(caret_li, nlines - 1) } else { 0 }
+    let cpos = b.byte_at_view_x(cl, caret_x)
+    let text = b.doc.text()
+    let cpos_snapped = ui.doc.boundary(text, cpos, .Before)
+    b.caret = cpos_snapped
+    if had_sel {
+        let al = if nlines > 0 { std.num.min<u64>(anchor_li, nlines - 1) } else { 0 }
+        let apos = b.byte_at_view_x(al, anchor_x)
+        b.anchor = ui.doc.boundary(text, apos, .Before)
+    } else {
+        b.anchor = cpos_snapped
+    }
+    b.sel_stack.clear()
+    b.keep_goal = false
+    b.goal_col = caret_x
+    b.saved_text = new_text.clone()
+    b.dirty_rev = b.doc.rev()
+    b.dirty_cache = false
+    b.disk_stamp = stamp
+    b.conflict_stamp = FileStamp {}
 }
 
 pub fn Buffer.line_count(b: Buffer) -> u64 { b.doc.line_count() }
@@ -303,6 +459,7 @@ pub fn Buffer.replace_selection(mut b: Buffer, ins: str) -> bool {
     match b.doc.apply(rev, ui.doc.Edit.Replace { selection: s, text: ins.clone() }) {
         .Some(delta) => {
             let new_pos = start + delta.inserted_len
+            b.remap_sem_tokens_after_edit(delta)
             b.dirty_from = line_before
             b.caret = new_pos
             b.anchor = new_pos
@@ -368,10 +525,12 @@ pub fn Buffer.delete_forward(mut b: Buffer) -> bool {
 }
 
 pub fn Buffer.undo(mut b: Buffer) -> bool {
+    b.sync_lines()
     b.dirty_from = 0
     let rev = b.doc.rev()
     match b.doc.apply(rev, ui.doc.Edit.Undo) {
         .Some(delta) => {
+            b.remap_sem_tokens_after_edit(delta)
             b.caret = std.num.min<u64>(delta.at + delta.inserted_len, b.doc.len())
             b.anchor = b.caret
             b.sync_lines()
@@ -383,10 +542,12 @@ pub fn Buffer.undo(mut b: Buffer) -> bool {
 }
 
 pub fn Buffer.redo(mut b: Buffer) -> bool {
+    b.sync_lines()
     b.dirty_from = 0
     let rev = b.doc.rev()
     match b.doc.apply(rev, ui.doc.Edit.Redo) {
         .Some(delta) => {
+            b.remap_sem_tokens_after_edit(delta)
             b.caret = std.num.min<u64>(delta.at + delta.inserted_len, b.doc.len())
             b.anchor = b.caret
             b.sync_lines()
