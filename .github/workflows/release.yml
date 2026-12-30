@@ -302,7 +302,8 @@ jobs:
             throw "non-TTY startup exited $($proc.ExitCode) (expected 2); stdout: $stdout; stderr: $stderr"
           }
           $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $assetName" | Set-Content -LiteralPath (Join-Path (Split-Path -Parent $asset) "$assetName.sha256") -Encoding ascii
+          $sumPath = Join-Path (Split-Path -Parent $asset) "$assetName.sha256"
+          [System.IO.File]::WriteAllText($sumPath, "$hash  $assetName`n", [System.Text.UTF8Encoding]::new($false))
 
       - name: Upload release asset
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
