@@ -1,0 +1,263 @@
+namespace gruv
+
+test "cli parser preserves bare path and supports explicit open" {
+    let empty: [str] = []
+    assert parse_args(empty) == Action.Open { target: "" }
+    let one: [str] = ["src/app.blood"]
+    assert parse_args(one) == Action.Open { target: "src/app.blood" }
+    let explicit: [str] = ["open", "src/app.blood"]
+    assert parse_args(explicit) == Action.Open { target: "src/app.blood" }
+    let bare_open: [str] = ["open"]
+    assert parse_args(bare_open) == Action.Open { target: "" }
+    let dashed: [str] = ["open", "--", "-notes.blood"]
+    assert parse_args(dashed) == Action.Open { target: "-notes.blood" }
+    let top_dash: [str] = ["--", "-notes.blood"]
+    assert parse_args(top_dash) == Action.Open { target: "-notes.blood" }
+    let open_named_command: [str] = ["open", "update"]
+    assert parse_args(open_named_command) == Action.Open { target: "update" }
+
+    let open_help: [str] = ["open", "--help"]
+    assert parse_args(open_help) == Action.Help { topic: "open" }
+
+    let open_bad_opt: [str] = ["open", "--nope"]
+    match parse_args(open_bad_opt) {
+        .Invalid { message } => assert message.contains("unknown option for open: --nope"),
+        _ => assert false,
+    }
+    let open_extra: [str] = ["open", "a.blood", "b.blood"]
+    match parse_args(open_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument: b.blood"),
+        _ => assert false,
+    }
+    let top_extra: [str] = ["a.blood", "b.blood"]
+    match parse_args(top_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument: b.blood"),
+        _ => assert false,
+    }
+    let dash_extra: [str] = ["--", "a.blood", "b.blood"]
+    match parse_args(dash_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument: b.blood"),
+        _ => assert false,
+    }
+}
+
+test "cli parser supports help, version, info, and themes aliases" {
+    let help: [str] = ["help"]
+    assert parse_args(help) == Action.Help { topic: "" }
+    let help_update: [str] = ["help", "update"]
+    assert parse_args(help_update) == Action.Help { topic: "update" }
+    let help_extra: [str] = ["help", "update", "extra"]
+    match parse_args(help_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument"),
+        _ => assert false,
+    }
+    let long_help: [str] = ["--help"]
+    assert parse_args(long_help) == Action.Help { topic: "" }
+    let short_help: [str] = ["-h"]
+    assert parse_args(short_help) == Action.Help { topic: "" }
+    let version: [str] = ["version"]
+    assert parse_args(version) == Action.Version
+    let long_version: [str] = ["--version"]
+    assert parse_args(long_version) == Action.Version
+    let short_version: [str] = ["-V"]
+    assert parse_args(short_version) == Action.Version
+    let version_extra: [str] = ["version", "extra"]
+    match parse_args(version_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument"),
+        _ => assert false,
+    }
+    let info: [str] = ["info"]
+    assert parse_args(info) == Action.Info
+    let themes: [str] = ["themes"]
+    assert parse_args(themes) == Action.Themes
+    let themes_extra: [str] = ["themes", "extra"]
+    match parse_args(themes_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument"),
+        _ => assert false,
+    }
+    let unknown_opt: [str] = ["--nope"]
+    match parse_args(unknown_opt) {
+        .Invalid { message } => assert message.contains("unknown option: --nope"),
+        _ => assert false,
+    }
+}
+
+test "cli parser validates update options" {
+    let defaults: [str] = ["update"]
+    assert parse_args(defaults) == Action.Update { check: false, version_tag: "", repo: "" }
+
+    let options: [str] = ["update", "--check", "--version", "v0.2.0", "--repo", "owner/fork"]
+    assert parse_args(options) == Action.Update { check: true, version_tag: "v0.2.0", repo: "owner/fork" }
+
+    let equals: [str] = ["update", "--version=0.3.0", "--repo=owner-2/repo_2"]
+    assert parse_args(equals) == Action.Update { check: false, version_tag: "0.3.0", repo: "owner-2/repo_2" }
+
+    let latest: [str] = ["update", "--version", "latest"]
+    assert parse_args(latest) == Action.Update { check: false, version_tag: "", repo: "" }
+
+    let update_help: [str] = ["update", "--help"]
+    assert parse_args(update_help) == Action.Help { topic: "update" }
+
+    let missing_version: [str] = ["update", "--version"]
+    match parse_args(missing_version) {
+        .Invalid { message } => assert message.contains("--version needs a value"),
+        _ => assert false,
+    }
+    let missing_repo: [str] = ["update", "--repo"]
+    match parse_args(missing_repo) {
+        .Invalid { message } => assert message.contains("--repo needs a value"),
+        _ => assert false,
+    }
+    let empty_version: [str] = ["update", "--version="]
+    match parse_args(empty_version) {
+        .Invalid { message } => assert message.contains("--version needs a non-empty value"),
+        _ => assert false,
+    }
+    let empty_repo: [str] = ["update", "--repo="]
+    match parse_args(empty_repo) {
+        .Invalid { message } => assert message.contains("--repo needs a non-empty value"),
+        _ => assert false,
+    }
+    let bad_repo: [str] = ["update", "--repo", "not-a-repo"]
+    match parse_args(bad_repo) {
+        .Invalid { message } => assert message.contains("invalid repository"),
+        _ => assert false,
+    }
+    let bad_repo_extra: [str] = ["update", "--repo=owner/repo/extra"]
+    match parse_args(bad_repo_extra) {
+        .Invalid { message } => assert message.contains("invalid repository"),
+        _ => assert false,
+    }
+    let bad_tag: [str] = ["update", "--version", "../v1"]
+    match parse_args(bad_tag) {
+        .Invalid { message } => assert message.contains("invalid version tag"),
+        _ => assert false,
+    }
+    let bad_opt: [str] = ["update", "--nope"]
+    match parse_args(bad_opt) {
+        .Invalid { message } => assert message.contains("unknown option for update: --nope"),
+        _ => assert false,
+    }
+    let bad_arg: [str] = ["update", "extra"]
+    match parse_args(bad_arg) {
+        .Invalid { message } => assert message.contains("unexpected argument: extra"),
+        _ => assert false,
+    }
+}
+
+test "cli help and metadata text describe available commands" {
+    assert VERSION.len > 0
+    let general = help_text("")
+    assert general.contains("gruv ${VERSION}")
+    assert general.contains("gruv [PATH]")
+    assert general.contains("gruv open")
+    assert general.contains("gruv update")
+    assert general.contains("gruv themes")
+    assert general.contains("gruv info")
+    assert general.contains("gruv version")
+    assert general.contains("gruv help")
+    assert general.contains("--version")
+    assert help_text("update").contains("--check")
+    assert help_text("update").contains("--version TAG")
+    assert help_text("update").contains("--repo OWNER/REPO")
+    assert help_text("update").contains("GRUV_BASE_URL")
+    assert help_text("open").contains("gruv open [--] [PATH]")
+    assert help_text("themes").contains("GRUV_THEMES_DIR")
+    assert help_text("info").contains("session file")
+    assert help_text("version").contains("gruv version")
+    assert help_text("nope").contains("Unknown help topic: nope")
+    assert help_topic_known("")
+    assert help_topic_known("open")
+    assert help_topic_known("update")
+    assert help_topic_known("themes")
+    assert help_topic_known("info")
+    assert help_topic_known("version")
+    assert help_topic_known("help")
+    assert !help_topic_known("nope")
+    assert theme_line("ember-darkroom", "Ember Darkroom", "dark") == "  ember-darkroom  Ember Darkroom  (dark)\n"
+}
+
+test "cli platform asset and release URL selection" {
+    assert asset_for(.Linux, Option<std.os.CpuArch>.Some(std.os.CpuArch.X86_64)) == "gruv-linux-x86_64"
+    assert asset_for(.Linux, Option<std.os.CpuArch>.Some(std.os.CpuArch.Aarch64)) == "gruv-linux-aarch64"
+    assert asset_for(.MacOs, Option<std.os.CpuArch>.Some(std.os.CpuArch.Aarch64)) == "gruv-macos-aarch64"
+    assert asset_for(.Windows, Option<std.os.CpuArch>.Some(std.os.CpuArch.X86_64)) == "gruv-windows-x86_64.exe"
+    assert asset_for(.Wasm, Option<std.os.CpuArch>.Some(std.os.CpuArch.X86_64)) == ""
+    assert asset_for(.Linux, Option<std.os.CpuArch>.None) == ""
+    assert platform_label().len() > 0
+
+    let latest = release_asset_urls(ReleaseSource { base_url: "https://github.com/", repo: "smegasberla/gruv", version_tag: "" }, "gruv-linux-x86_64")
+    assert latest.len() == 1
+    assert latest[0] == "https://github.com/smegasberla/gruv/releases/latest/download/gruv-linux-x86_64"
+
+    let with_v = release_asset_urls(ReleaseSource { base_url: "https://github.com///", repo: "owner/fork", version_tag: "v0.2.0" }, "gruv-linux-aarch64")
+    assert with_v.len() == 2
+    assert with_v[0] == "https://github.com/owner/fork/releases/download/v0.2.0/gruv-linux-aarch64"
+    assert with_v[1] == "https://github.com/owner/fork/releases/download/0.2.0/gruv-linux-aarch64"
+
+    let without_v = release_asset_urls(ReleaseSource { base_url: "https://example.test", repo: "owner/fork", version_tag: "0.2.0" }, "gruv-windows-x86_64.exe")
+    assert without_v.len() == 2
+    assert without_v[0] == "https://example.test/owner/fork/releases/download/v0.2.0/gruv-windows-x86_64.exe"
+    assert without_v[1] == "https://example.test/owner/fork/releases/download/0.2.0/gruv-windows-x86_64.exe"
+
+    let sidecar = release_asset_urls(ReleaseSource { base_url: "https://github.com", repo: "smegasberla/gruv", version_tag: "v0.1.0" }, "gruv-macos-x86_64.sha256")
+    assert sidecar.len() == 2
+    assert sidecar[0].ends_with("/v0.1.0/gruv-macos-x86_64.sha256")
+}
+
+test "cli repository tag and base URL validation" {
+    assert valid_repo("smegasberla/gruv")
+    assert valid_repo("owner-2/repo_2.name")
+    assert !valid_repo("")
+    assert !valid_repo("owner")
+    assert !valid_repo("owner/repo/extra")
+    assert !valid_repo("../repo")
+    assert !valid_repo("owner/../repo")
+    assert !valid_repo("owner/")
+    assert !valid_repo("/repo")
+    assert !valid_repo("owner/re po")
+
+    assert valid_tag("v0.1.0")
+    assert valid_tag("release-1.0+meta")
+    assert !valid_tag("")
+    assert !valid_tag("v1/2")
+    assert !valid_tag("../v1")
+    assert !valid_tag("v1 2")
+
+    assert normalize_tag_input(" latest ") == ""
+    assert normalize_tag_input(" v0.2.0 ") == "v0.2.0"
+    assert normalize_tag("0.2.0") == "v0.2.0"
+    assert normalize_tag("v0.2.0") == "v0.2.0"
+
+    assert base_url_trim(" https://example.test/// ") == "https://example.test"
+    assert base_url_trim("   ") == ""
+    assert valid_base_url("https://github.com")
+    assert valid_base_url("http://127.0.0.1:8080/")
+    assert !valid_base_url("")
+    assert !valid_base_url("ftp://example.test")
+    assert !valid_base_url("https://example.test/path with space")
+}
+
+test "cli SHA-256 checksum parsing accepts release sidecars" {
+    let data: [u8] = "abc"
+    let known: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let upper: str = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    assert sha256_hex(data) == known
+
+    let sidecar = "${known}  gruv-linux-x86_64\n"
+    assert checksum_token(sidecar) == known
+    assert checksum_token("  ${known}\r\n") == known
+    assert checksum_token("\t${known}\tgruv-linux-x86_64") == known
+    assert checksum_token("") == ""
+    assert expected_checksum(sidecar) == known
+    assert expected_checksum(upper) == known
+    assert expected_checksum("not-a-checksum") == ""
+    assert expected_checksum("${known}0  file") == ""
+    assert expected_checksum("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz") == ""
+
+    assert checksum_matches(data, sidecar)
+    let bad_data: [u8] = "abd"
+    assert !checksum_matches(bad_data, sidecar)
+    assert !checksum_matches(data, "not-a-checksum")
+    assert !checksum_matches(data, "")
+}

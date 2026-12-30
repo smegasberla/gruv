@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#install"><strong>Install</strong></a> ·
+  <a href="#command-line"><strong>CLI</strong></a> ·
   <a href="#what-works-in-m1"><strong>Features</strong></a> ·
   <a href="#themes"><strong>Themes</strong></a> ·
   <a href="#controls-m1"><strong>Controls</strong></a> ·
@@ -81,6 +82,39 @@ irm https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/uninstall.
 
 The default install directory is `%LOCALAPPDATA%\Programs\gruv\bin\gruv.exe` and the installer adds it to your user `PATH` (use `-NoPathUpdate` to skip that; restart your terminal afterwards). `-Version`, `-Repo`, `-Prefix`, `-BinDir`, `-BaseUrl`, `-System`, `-FromSource`, `-Verify`, `-NoPathUpdate`, and `-Help` are supported.
 
+## Command line
+
+`gruv` is also a small self-contained CLI. Commands such as `help`, `version`, `info`, `themes`, and `update` run without a terminal or opening the editor:
+
+```sh
+# Update the installed binary in place from GitHub Releases
+gruv update
+
+# Only check whether a newer release asset is available
+gruv update --check
+
+# Pin a release tag or a fork's repository
+gruv update --version v0.1.0 --repo OWNER/REPO
+
+# Inspect the version, platform, matching release asset, executable, session path, and repository
+gruv version          # aliases: --version, -V
+gruv info
+gruv themes
+gruv help update
+```
+
+| Command | Purpose |
+|---|---|
+| `gruv [PATH]` | Launch the editor on `PATH`, or restore the saved session / fallback docs when omitted |
+| `gruv open [--] [PATH]` | Explicitly open `PATH` (use `--` for file names starting with `-`, such as `gruv open -- -notes.blood`) |
+| `gruv update [OPTIONS]` | Download the matching platform asset from the latest release or `--version TAG`, verify its `<asset>.sha256` sidecar when published, and atomically replace the running binary. The installed binary is left untouched on download or checksum failure. `--check` reports availability without installing. Options also accept `--version=TAG` and `--repo=OWNER/REPO`; environment overrides are `GRUV_VERSION`, `GRUV_REPO`, and `GRUV_BASE_URL` (default `https://github.com`). Downloads use `curl`, `wget`, or `fetch` on Unix and `curl.exe` or PowerShell on Windows. |
+| `gruv themes` | List all built-in themes plus custom themes discovered in the standard directories (or `GRUV_THEMES_DIR`) |
+| `gruv info` | Show version, platform, matching release asset, executable path, session file, repository, and release base URL |
+| `gruv version` | Print the installed version (`--version`, `-V`) |
+| `gruv help [COMMAND]` | Show general help or command-specific help (`--help`, `-h`) |
+
+Command names take precedence over bare paths; open a file literally named `update` with `gruv open update` or `gruv -- update`. Usage errors exit with code `2`, update failures with code `1`, and commands work without a TTY (launching the editor without one still exits with code `2`).
+
 ## What works in M1
 
 ### Writing & editing
@@ -94,7 +128,7 @@ The default install directory is `%LOCALAPPDATA%\Programs\gruv\bin\gruv.exe` and
 
 - **Persistent file sidebar** (`26` columns, auto-hidden when the terminal is narrower than `100` columns) with directory expansion/collapse, Nerd Font folder and language icons, fuzzy filter-as-you-type (`subseq_score` top-300), dirty-buffer markers, active-file highlight, file create/rename/refresh, and double-press guarded file/empty-folder deletion. Dot-directories such as `.github` and `.vscode` are shown (`.git`, `.blood`, `node_modules`, `target`, `__pycache__`, `.cache`, `.DS_Store` are skipped), and symlinked directories are recognized and expandable.
 - **10-cell Spine** on every code line: caret pip, right-aligned line numbers, and an indentation-aware scope rail (`│` / `├`) for the innermost block around the caret.
-- **Trail Bar** (row 0) showing open buffers with per-language Nerd Font icons, dirty `●` indicators, a per-file `×` close control on the right side of every pill, and active pill highlight (`Alt+Tab` cycles them, click a pill to switch, click `×` to close), replacing tab bars and jump lists.
+- **Trail Bar** (row 0) showing open buffers with per-language Nerd Font icons, dirty `●` indicators, a per-file `×` close control on the right side of every pill, and active pill highlight (`Alt+Tab` cycles them, left-click a pill to switch, left-click `×` to close), replacing tab bars and jump lists. Hovering, dragging, releasing, or right-clicking the Trail Bar never switches or closes buffers.
 - **Session persistence** (`src/session.blood`): the selected theme, open files, active buffer, per-buffer caret/scroll positions, sidebar visibility, expanded folders, and sidebar selection are saved as JSON and restored on the next launch. Missing files are skipped, malformed session files are ignored, and no untitled buffer is created. The default session path is `$XDG_CONFIG_HOME/gruv/session.json` (or `~/.config/gruv/session.json`), `%APPDATA%\gruv\session.json` on Windows, or `.gruv/session.json` as a fallback; override it with `GRUV_SESSION_FILE`.
 - **Ribbon** (bottom row) with live context (`file line:col` or sidebar help), context key hints, LSP server status (`lsp: clangd ready`, etc.), and transient status messages.
 - **Language & folder icons:** colored single-cell Nerd Font icons for folders (open/closed), special filenames (`.gitignore`, `README.md`, `Dockerfile`, `package.json`, `CMakeLists.txt`, etc.), and all 80 built-in languages (with the language registry as the fallback for every recognized extension and filename) in the sidebar, Trail Bar, and Quick Open lens. Requires a Nerd Font (verified with JetBrainsMono Nerd Font Mono).
@@ -200,11 +234,15 @@ blood build -o ./gruv
 # Or run with no argument: restores the saved session (theme, open files, active tab, sidebar state).
 # With no saved session yet, opens DESIGN.md (or docs/DESIGN.md) if present, else README.md.
 ./gruv
+
+# CLI commands work without opening the editor (see Command line above).
+./gruv --version
+./gruv update --check
 ```
 
 Blood discovers `src/` modules and `tests/` suites from the repository root. `blood test` includes a real `clangd` LSP roundtrip test (handshake, diagnostics, completion, hover, clean shutdown) that automatically skips if `clangd` is not installed.
 
-Gruv requires an interactive terminal (TTY). Running it with stdout detached from a TTY prints a message to stderr and exits with code `2`.
+Gruv requires an interactive terminal (TTY) when launching the editor. Running the editor with stdin or stdout detached from a TTY prints a message to stderr and exits with code `2`; the non-editor CLI commands above do not require a TTY.
 
 ## Controls (M1)
 
@@ -341,6 +379,7 @@ Servers run headlessly over stdio JSON-RPC with the workspace root set to the si
 
 ### Mouse & paste
 
+- **Click Trail pill / `×`:** left-click switches to that buffer or closes it; hovering over the Trail Bar, dragging, releasing, and non-left buttons do nothing.
 - **Click file in sidebar:** opens file and moves focus straight into the editor.
 - **Click directory in sidebar:** expands/collapses it.
 - **Click code:** places caret there (`Shift+click` extends selection).
@@ -379,6 +418,7 @@ gruv/
 │   ├── app.blood                  App state and input dispatch
 │   ├── autoclose.blood            auto-closing pairs and tags
 │   ├── buffer.blood               Buffer over ui.doc.Document
+│   ├── cli.blood                  CLI parsing, help/info/themes output, and release updater
 │   ├── commands.blood             Command Palette
 │   ├── icons.blood                Nerd Font icon mapping
 │   ├── langs.blood                language registry
@@ -396,6 +436,7 @@ gruv/
 │   ├── app_tests.blood
 │   ├── autoclose_tests.blood
 │   ├── buffer_tests.blood
+│   ├── cli_tests.blood
 │   ├── features_tests.blood
 │   ├── icons_tests.blood
 │   ├── langs_tests.blood
@@ -415,8 +456,9 @@ gruv/
 
 | File | Responsibility |
 |---|---|
-| `src/main.blood` | Entry point, capability `provide` block, non-TTY guard, `tui.Runtime` host loop, bracketed paste filter |
-| `src/app.blood` | `App` state, layout constants, open/save/close/quit guards, key & mouse dispatch, paste sanitizer |
+| `src/main.blood` | Entry point, capability `provide` block, CLI dispatch, editor non-TTY guard, `tui.Runtime` host loop, bracketed paste filter |
+| `src/cli.blood` | CLI argument parser and dispatch helpers: help/version/info/themes, platform asset selection, release URL fallback, SHA-256 sidecar verification, atomic self-update |
+| `src/app.blood` | `App` state, layout constants, open/save/close/quit guards, key & mouse dispatch (Trail Bar only acts on left-button press), paste sanitizer |
 | `src/buffer.blood` | `Buffer` wrapper over `ui.doc.Document`, selection/caret/grapheme motion, line cache, `syntax` checkpoints and custom lexer states |
 | `src/langs.blood` | Registry of 80 built-in languages: extensions/filenames, lexer config, comment delimiters, indent, icon/color, keywords/types/constants |
 | `src/lex_custom.blood` | Gruv's custom per-line lexer for markup, CSS, Markdown, and languages without a `pkg/syntax` grammar (nested block comments, multiline strings, tags/attributes, selectors) |
@@ -435,6 +477,7 @@ gruv/
 | `tests/langs_tests.blood` | Language registry tests: 80-language uniqueness, path detection, custom lexer tones/state, comment markers & block toggling, icons, LSP specs, completion keywords |
 | `tests/themes_tests.blood` | Theme registry uniqueness/default checks, command palette switching + painted palette, custom JSON parsing/aliases, custom file loading/reload |
 | `tests/session_tests.blood` | Session roundtrip (theme, open files, active tab, cursor/scroll, sidebar state), missing-file skipping, root mismatch theme restore, malformed session handling |
+| `tests/cli_tests.blood` | CLI argument parsing/validation, help/metadata text, platform asset and release URL selection, repository/tag/base URL validation, SHA-256 sidecar parsing |
 | `tests/*_tests.blood` | Headless unit and grid-rendering tests (`blood test`) |
 | `design/brand/logo*.svg` | Original Gruv logo lockups and app mark used in this README |
 | `design/palette.json`, `design/custom-theme.example.json` | Ember Darkroom tokens and a copyable custom theme starting point |

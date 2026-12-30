@@ -19,13 +19,33 @@ priv fn flush_system_clipboard(mut host: terminal.Host, app: App) needs { termin
 
 pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
+    let args: Vec<str> = std.os.args()
+    match parse_args(args) {
+        .Open { target } => run_editor(target, root),
+        .Help { topic } => run_help(topic),
+        .Version => run_version(),
+        .Info => run_info(root),
+        .Themes => run_themes(root),
+        .Update { check, version_tag, repo } => run_update(check, version_tag, repo),
+        .Invalid { message } => {
+            std.sys.Stdio.eprintln("gruv: ${message}")
+            std.sys.Stdio.eprintln("Run 'gruv help' for usage.")
+            2u8
+        },
+    }
+}
+
+priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let app = App.new(root)
     app.sidebar.rebuild()
     app.load_custom_themes_at_start()
 
-    let args: Vec<str> = std.os.args()
     let restored = app.load_session_at_start()
-    app.open_startup_targets(args, restored)
+    let startup_args: Vec<str> = Vec.new<str>()
+    if !target.is_empty() {
+        startup_args.push(target.clone())
+    }
+    app.open_startup_targets(startup_args, restored)
 
     let cfg = tui.RunConfig { title: "gruv", mouse: true, alt_screen: true, kitty: true, probes: true }
     let host: terminal.Host = tui.open_host(cfg)

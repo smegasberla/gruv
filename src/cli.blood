@@ -1,0 +1,830 @@
+namespace gruv
+
+pub const VERSION: str = "0.1.0"
+pub const DEFAULT_REPO: str = "smegasberla/gruv"
+pub const DEFAULT_BASE_URL: str = "https://github.com"
+
+@derive(std.Eq)
+pub enum Action {
+    Open { target: str }
+    Help { topic: str }
+    Version
+    Info
+    Themes
+    Update { check: bool, version_tag: str, repo: str }
+    Invalid { message: str }
+}
+
+/// Parses Gruv's command line. A bare argument remains a file path for compatibility.
+pub fn parse_args(args: [str]) -> Action {
+    if args.len() == 0 {
+        return Action.Open { target: "" }
+    }
+    let first = args[0]
+
+    if first == "help" {
+        if args.len() > 2 {
+            return Action.Invalid { message: "unexpected argument: ${args[2]} (try 'gruv help')" }
+        }
+        let topic = if args.len() == 2 { args[1].clone() } else { "" }
+        return Action.Help { topic }
+    }
+    if first == "--help" || first == "-h" {
+        if args.len() > 1 {
+            return Action.Invalid { message: "unexpected argument: ${args[1]} (try 'gruv help')" }
+        }
+        return Action.Help { topic: "" }
+    }
+    if first == "version" || first == "--version" || first == "-V" {
+        if args.len() > 1 {
+            return Action.Invalid { message: "unexpected argument: ${args[1]} (try 'gruv version')" }
+        }
+        return Action.Version
+    }
+    if first == "info" || first == "themes" {
+        if args.len() > 1 {
+            return Action.Invalid { message: "unexpected argument: ${args[1]} (try 'gruv help')" }
+        }
+        return if first == "info" { Action.Info } else { Action.Themes }
+    }
+    if first == "update" {
+        return parse_update_args(args)
+    }
+    if first == "open" {
+        return parse_open_args(args)
+    }
+    if first == "--" {
+        if args.len() == 1 {
+            return Action.Open { target: "" }
+        }
+        if args.len() > 2 {
+            return Action.Invalid { message: "unexpected argument: ${args[2]} (try 'gruv help')" }
+        }
+        return Action.Open { target: args[1].clone() }
+    }
+    if first.starts_with("-") {
+        return Action.Invalid { message: "unknown option: ${first} (try 'gruv help')" }
+    }
+    if args.len() > 1 {
+        return Action.Invalid { message: "unexpected argument: ${args[1]} (try 'gruv help')" }
+    }
+    Action.Open { target: first.clone() }
+}
+
+priv fn parse_open_args(args: [str]) -> Action {
+    let target = ""
+    let have_target = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            return Action.Help { topic: "open" }
+        }
+        if a == "--" {
+            i += 1
+            if i < args.len() {
+                if have_target || i + 1 < args.len() {
+                    return Action.Invalid { message: "unexpected argument: ${args[i]} (try 'gruv open -- [PATH]')" }
+                }
+                target = args[i].clone()
+            }
+            break
+        }
+        if a.starts_with("-") {
+            return Action.Invalid { message: "unknown option for open: ${a} (try 'gruv help open')" }
+        }
+        if have_target {
+            return Action.Invalid { message: "unexpected argument: ${a} (try 'gruv open -- [PATH]')" }
+        }
+        target = a.clone()
+        have_target = true
+        i += 1
+    }
+    Action.Open { target }
+}
+
+priv fn parse_update_args(args: [str]) -> Action {
+    let check = false
+    let version_tag = ""
+    let repo = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            return Action.Help { topic: "update" }
+        }
+        if a == "--check" {
+            check = true
+            i += 1
+            continue
+        }
+        if a == "--version" || a == "--repo" {
+            if i + 1 >= args.len() {
+                return Action.Invalid { message: "${a} needs a value (try 'gruv update --help')" }
+            }
+            let value = args[i + 1]
+            if value.is_empty() {
+                return Action.Invalid { message: "${a} needs a non-empty value" }
+            }
+            if a == "--version" {
+                version_tag = value.clone()
+            } else {
+                repo = value.clone()
+            }
+            i += 2
+            continue
+        }
+        if a.starts_with("--version=") {
+            let value = a.replace("--version=", "")
+            if value.is_empty() {
+                return Action.Invalid { message: "--version needs a non-empty value" }
+            }
+            version_tag = value
+            i += 1
+            continue
+        }
+        if a.starts_with("--repo=") {
+            let value = a.replace("--repo=", "")
+            if value.is_empty() {
+                return Action.Invalid { message: "--repo needs a non-empty value" }
+            }
+            repo = value
+            i += 1
+            continue
+        }
+        if a.starts_with("-") {
+            return Action.Invalid { message: "unknown option for update: ${a} (try 'gruv update --help')" }
+        }
+        return Action.Invalid { message: "unexpected argument: ${a} (try 'gruv update --help')" }
+    }
+
+    let clean_tag = normalize_tag_input(version_tag)
+    let clean_repo = repo.trim()
+    if !clean_tag.is_empty() && !valid_tag(clean_tag) {
+        return Action.Invalid { message: "invalid version tag '${clean_tag}' (expected a release tag such as v0.1.0)" }
+    }
+    if !clean_repo.is_empty() && !valid_repo(clean_repo) {
+        return Action.Invalid { message: "invalid repository '${clean_repo}' (expected OWNER/REPO)" }
+    }
+    Action.Update { check, version_tag: clean_tag, repo: clean_repo }
+}
+
+/// Treats an empty value or "latest" as the latest release channel.
+pub fn normalize_tag_input(raw: str) -> str {
+    let t = raw.trim()
+    if t == "latest" {
+        return ""
+    }
+    t
+}
+
+pub fn normalize_tag(tag: str) -> str {
+    if tag.starts_with("v") {
+        tag.clone()
+    } else {
+        "v${tag}"
+    }
+}
+
+pub fn valid_tag(tag: str) -> bool {
+    if tag.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < tag.len() {
+        let c = tag.byte(i)
+        let ok = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '.'
+            || c == '_'
+            || c == '-'
+            || c == '+'
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn valid_repo_part(part: str) -> bool {
+    if part.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < part.len() {
+        let c = part.byte(i)
+        let ok = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '.'
+            || c == '_'
+            || c == '-'
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn valid_repo(repo: str) -> bool {
+    if repo.is_empty() || repo.contains("..") {
+        return false
+    }
+    let parts = repo.split("/")
+    if parts.len() != 2 {
+        return false
+    }
+    valid_repo_part(parts[0]) && valid_repo_part(parts[1])
+}
+
+pub fn base_url_trim(raw: str) -> str {
+    let t = raw.trim()
+    let end = t.len
+    while end > 0 && t.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == 0 {
+        return ""
+    }
+    t[0..end].clone()
+}
+
+pub fn valid_base_url(raw: str) -> bool {
+    let base = base_url_trim(raw)
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        return false
+    }
+    for i in 0..base.len() {
+        let c = base.byte(i)
+        if c <= 32u8 || c == 127u8 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn os_asset_label(os: std.os.Os) -> str {
+    match os {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+        _ => "",
+    }
+}
+
+pub fn arch_asset_label(arch: Option<std.os.CpuArch>) -> str {
+    if arch is .Some(a) {
+        match a {
+            .X86_64 => return "x86_64",
+            .Aarch64 => return "aarch64",
+        }
+    }
+    ""
+}
+
+pub fn asset_for(os: std.os.Os, arch: Option<std.os.CpuArch>) -> str {
+    let o = os_asset_label(os)
+    let a = arch_asset_label(arch)
+    if o.is_empty() || a.is_empty() {
+        return ""
+    }
+    if o == "windows" {
+        return "gruv-windows-${a}.exe"
+    }
+    "gruv-${o}-${a}"
+}
+
+pub fn host_asset() -> str {
+    asset_for(std.os.target(), std.os.host_arch_raw())
+}
+
+pub fn platform_label() -> str {
+    let o = os_asset_label(std.os.target())
+    if o.is_empty() {
+        return "unsupported"
+    }
+    let a = arch_asset_label(std.os.host_arch_raw())
+    if a.is_empty() {
+        return o
+    }
+    "${o}/${a}"
+}
+
+pub struct ReleaseSource {
+    pub base_url: str,
+    pub repo: str,
+    pub version_tag: str,
+}
+
+pub fn release_asset_urls(source: ReleaseSource, asset: str) -> Vec<str> {
+    let base = base_url_trim(source.base_url)
+    let out = Vec.new<str>()
+    if source.version_tag.is_empty() {
+        out.push("${base}/${source.repo}/releases/latest/download/${asset}")
+        return out
+    }
+    if source.version_tag.starts_with("v") {
+        out.push("${base}/${source.repo}/releases/download/${source.version_tag}/${asset}")
+        let stripped = source.version_tag[1..].clone()
+        if !stripped.is_empty() {
+            out.push("${base}/${source.repo}/releases/download/${stripped}/${asset}")
+        }
+    } else {
+        out.push("${base}/${source.repo}/releases/download/v${source.version_tag}/${asset}")
+        out.push("${base}/${source.repo}/releases/download/${source.version_tag}/${asset}")
+    }
+    out
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+pub fn checksum_token(text: str) -> str {
+    let t = text.trim()
+    let end = t.len
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            end = i
+            break
+        }
+        i += 1
+    }
+    if end == 0 {
+        return ""
+    }
+    t[0..end].clone()
+}
+
+pub fn expected_checksum(sidecar: str) -> str {
+    let token = checksum_token(sidecar)
+    let low = std.text.ascii_lower_str(token)
+    if low.len() == 64 && std.enc.is_lower_hex(low) {
+        return low
+    }
+    ""
+}
+
+pub fn checksum_matches(data: [u8], sidecar: str) -> bool {
+    let want = expected_checksum(sidecar)
+    if want.is_empty() {
+        return false
+    }
+    sha256_hex(data) == want
+}
+
+pub fn help_topic_known(topic: str) -> bool {
+    topic == "" || topic == "open" || topic == "update" || topic == "version"
+        || topic == "info" || topic == "themes" || topic == "help"
+}
+
+priv fn add_line(mut text: str, line: str) {
+    text.push(line)
+    text.push("\n")
+}
+
+pub fn help_text(topic: str) -> str {
+    let text = ""
+    if topic == "update" {
+        add_line(mut text, "Usage: gruv update [--check] [--version TAG] [--repo OWNER/REPO]")
+        add_line(mut text, "")
+        add_line(mut text, "Downloads the matching Gruv release binary for this platform, verifies its")
+        add_line(mut text, "SHA-256 sidecar when published, and atomically replaces the running binary.")
+        add_line(mut text, "The installed binary is left untouched on download or checksum failure.")
+        add_line(mut text, "")
+        add_line(mut text, "Options:")
+        add_line(mut text, "  --check              Report whether an update is available without installing")
+        add_line(mut text, "  --version TAG        Release tag to install (default: latest; env GRUV_VERSION)")
+        add_line(mut text, "  --repo OWNER/REPO    GitHub repository (default: smegasberla/gruv; env GRUV_REPO)")
+        add_line(mut text, "  -h, --help           Show this help")
+        add_line(mut text, "")
+        add_line(mut text, "Environment:")
+        add_line(mut text, "  GRUV_VERSION, GRUV_REPO, GRUV_BASE_URL (default: https://github.com)")
+        add_line(mut text, "")
+        add_line(mut text, "--version and --repo also accept --version=TAG and --repo=OWNER/REPO.")
+    } else if topic == "open" {
+        add_line(mut text, "Usage: gruv [PATH]")
+        add_line(mut text, "       gruv open [--] [PATH]")
+        add_line(mut text, "")
+        add_line(mut text, "Opens PATH in the editor. Without PATH, Gruv restores the saved session, or")
+        add_line(mut text, "opens DESIGN.md, docs/DESIGN.md, or README.md when no session exists.")
+        add_line(mut text, "Use -- before a path whose name starts with '-'.")
+    } else if topic == "themes" {
+        add_line(mut text, "Usage: gruv themes")
+        add_line(mut text, "")
+        add_line(mut text, "Lists built-in themes and custom themes discovered in the standard Gruv")
+        add_line(mut text, "theme directories (or GRUV_THEMES_DIR).")
+    } else if topic == "info" {
+        add_line(mut text, "Usage: gruv info")
+        add_line(mut text, "")
+        add_line(mut text, "Prints the Gruv version, host platform, matching release asset, executable,")
+        add_line(mut text, "session file, repository, and release base URL.")
+    } else if topic == "version" || topic == "help" {
+        add_line(mut text, "Usage: gruv version")
+        add_line(mut text, "")
+        add_line(mut text, "Prints the installed Gruv version. Aliases: --version, -V.")
+    } else if topic == "" {
+        add_line(mut text, "gruv ${VERSION} - unmodal, target-first terminal code editor")
+        add_line(mut text, "")
+        add_line(mut text, "Usage:")
+        add_line(mut text, "  gruv [PATH]                 Open PATH, or restore the saved session")
+        add_line(mut text, "  gruv open [--] [PATH]       Open PATH explicitly (use -- for '-' names)")
+        add_line(mut text, "  gruv update [OPTIONS]       Download, verify, and install a release binary")
+        add_line(mut text, "  gruv themes                 List built-in and custom themes")
+        add_line(mut text, "  gruv info                   Show version, platform, asset, and paths")
+        add_line(mut text, "  gruv version                Print the installed version")
+        add_line(mut text, "  gruv help [COMMAND]         Show general or command help")
+        add_line(mut text, "")
+        add_line(mut text, "Options:")
+        add_line(mut text, "  -h, --help                  Show this help")
+        add_line(mut text, "  -V, --version               Print the installed version")
+        add_line(mut text, "")
+        add_line(mut text, "Commands: open, update, themes, info, version, help")
+        add_line(mut text, "Run 'gruv help update' or 'gruv help open' for command details.")
+    } else {
+        add_line(mut text, "Unknown help topic: ${topic}")
+        add_line(mut text, "Run 'gruv help' for the command list.")
+    }
+    text
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) ?? ()
+}
+
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) {
+        if !v.is_empty() {
+            return v.clone()
+        }
+    }
+    fallback.clone()
+}
+
+pub fn run_help(topic: str) -> u8 needs { std.sys.Stdio } {
+    if !help_topic_known(topic) {
+        std.sys.Stdio.eprintln("gruv: unknown help topic: ${topic}")
+        std.sys.Stdio.eprintln("Run 'gruv help' for the command list.")
+        return 2
+    }
+    say(help_text(topic))
+    0
+}
+
+pub fn run_version() -> u8 needs { std.sys.Stdio } {
+    say("gruv ${VERSION}\n")
+    0
+}
+
+pub fn run_info(root: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    say("gruv ${VERSION}\n")
+    say("platform: ${platform_label()}\n")
+    let asset = host_asset()
+    if asset.is_empty() {
+        say("asset: unsupported\n")
+    } else {
+        say("asset: ${asset}\n")
+    }
+    let exe = std.sys.Process.self_path() ?? ""
+    if !exe.is_empty() {
+        say("executable: ${exe}\n")
+    }
+    let session = session_file_path(root)
+    if !session.is_empty() {
+        say("session: ${session}\n")
+    }
+    say("repository: ${env_or("GRUV_REPO", DEFAULT_REPO)}\n")
+    say("release base: ${env_or("GRUV_BASE_URL", DEFAULT_BASE_URL)}\n")
+    0
+}
+
+pub fn theme_line(id: str, name: str, hint: str) -> str {
+    "  ${id}  ${name}  (${hint})\n"
+}
+
+pub fn run_themes(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let app = App.new(root)
+    app.load_custom_themes_at_start()
+    say("Themes:\n")
+    let builtin: u64 = 0
+    let custom: u64 = 0
+    for i in 0..app.themes.len() {
+        let t = app.themes[i]
+        if t.custom {
+            custom += 1
+        } else {
+            builtin += 1
+        }
+        say(theme_line(t.id, t.name, t.hint))
+    }
+    say("${builtin} built-in and ${custom} custom themes\n")
+    0
+}
+
+priv fn run_tool(prog: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    cmd.timeout_ns = 180_000_000_000u64
+    let res: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    match res {
+        .Ok(out) => match out.status {
+            std.sys.Exit.Code { code } => code == 0u8,
+            _ => false,
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn download_with_curl(prog: str, url: str, dest: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-fsSL")
+    args.push("--connect-timeout")
+    args.push("20")
+    args.push("--retry")
+    args.push("2")
+    args.push("--max-time")
+    args.push("180")
+    args.push("-o")
+    args.push(dest.clone())
+    args.push("--")
+    args.push(url.clone())
+    run_tool(prog, args)
+}
+
+priv fn download_with_wget(prog: str, url: str, dest: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-q")
+    args.push("-T")
+    args.push("20")
+    args.push("-t")
+    args.push("2")
+    args.push("-O")
+    args.push(dest.clone())
+    args.push(url.clone())
+    run_tool(prog, args)
+}
+
+priv fn download_with_fetch(prog: str, url: str, dest: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-q")
+    args.push("-T")
+    args.push("20")
+    args.push("-o")
+    args.push(dest.clone())
+    args.push(url.clone())
+    run_tool(prog, args)
+}
+
+priv fn ps_quote(text: str) -> str {
+    "'${text.replace("'", "''")}'"
+}
+
+priv fn download_with_powershell(prog: str, url: str, dest: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-NoProfile")
+    args.push("-NonInteractive")
+    args.push("-Command")
+    let qurl = ps_quote(url)
+    let qdest = ps_quote(dest)
+    args.push("$$ProgressPreference='SilentlyContinue'; try { Invoke-WebRequest -UseBasicParsing -Uri ${qurl} -OutFile ${qdest}; exit 0 } catch { exit 1 }".clone())
+    run_tool(prog, args)
+}
+
+priv fn download_url(url: str, dest: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.which("curl", std.sys.WhichMode.BinaryOnly) is .Some(prog) {
+        return download_with_curl(prog, url, dest)
+    }
+    if std.os.target() is .Windows {
+        if std.sys.which("curl.exe", std.sys.WhichMode.BinaryOnly) is .Some(prog) {
+            return download_with_curl(prog, url, dest)
+        }
+        if std.sys.which("powershell", std.sys.WhichMode.BinaryOnly) is .Some(prog) {
+            return download_with_powershell(prog, url, dest)
+        }
+        if std.sys.which("pwsh", std.sys.WhichMode.BinaryOnly) is .Some(prog) {
+            return download_with_powershell(prog, url, dest)
+        }
+        return false
+    }
+    if std.sys.which("wget", std.sys.WhichMode.BinaryOnly) is .Some(prog) {
+        return download_with_wget(prog, url, dest)
+    }
+    if std.sys.which("fetch", std.sys.WhichMode.BinaryOnly) is .Some(prog) {
+        return download_with_fetch(prog, url, dest)
+    }
+    false
+}
+
+priv fn download_first(urls: Vec<str>, dest: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for i in 0..urls.len() {
+        let url = urls[i]
+        if download_url(url, dest) {
+            return Option.Some(url.clone())
+        }
+    }
+    Option<str>.None
+}
+
+priv fn make_update_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let base = std.sys.temp_dir()
+    let pid = std.sys.Process.pid()
+    let dir = std.path.join(base, "gruv-update-${pid}")
+    let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
+    let ok = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        return ""
+    }
+    dir
+}
+
+priv fn cleanup_update_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn current_exe_hash(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() {
+        return ""
+    }
+    let opt: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    match opt {
+        .Some(data) => sha256_hex(data.view_of()),
+        .None => "",
+    }
+}
+
+priv fn replace_executable(target: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let backup = "${target}.old"
+        let _ = try { std.sys.Fs.remove(backup)?; true } catch { std.sys.IoError { .. } => false }
+        let moved = try { std.sys.Fs.rename(target, backup)?; true } catch { std.sys.IoError { .. } => false }
+        if !moved {
+            return false
+        }
+        let wrote = try { std.sys.Fs.write(target, bytes)?; true } catch { std.sys.IoError { .. } => false }
+        if !wrote {
+            let _ = try { std.sys.Fs.rename(backup, target)?; true } catch { std.sys.IoError { .. } => false }
+            return false
+        }
+        let _ = try { std.sys.Fs.remove(backup)?; true } catch { std.sys.IoError { .. } => false }
+        return true
+    }
+    try { std.sys.Fs.write(target, bytes)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn run_update(check: bool, cli_version_tag: str, cli_repo: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} {
+    let raw_repo = if !cli_repo.is_empty() { cli_repo } else { env_or("GRUV_REPO", DEFAULT_REPO) }
+    let raw_base = env_or("GRUV_BASE_URL", DEFAULT_BASE_URL)
+    let raw_tag = if cli_version_tag.is_empty() { env_or("GRUV_VERSION", "") } else { cli_version_tag.clone() }
+
+    let repo = raw_repo.trim()
+    if !valid_repo(repo) {
+        std.sys.Stdio.eprintln("gruv: invalid repository '${repo}' (expected OWNER/REPO; set GRUV_REPO or pass --repo)")
+        return 2
+    }
+    if !valid_base_url(raw_base) {
+        std.sys.Stdio.eprintln("gruv: invalid GRUV_BASE_URL '${raw_base}' (expected an http:// or https:// base URL)")
+        return 2
+    }
+    let base = base_url_trim(raw_base)
+    let tag_clean = normalize_tag_input(raw_tag)
+    if !tag_clean.is_empty() && !valid_tag(tag_clean) {
+        std.sys.Stdio.eprintln("gruv: invalid version tag '${tag_clean}' (expected a release tag such as v0.1.0)")
+        return 2
+    }
+    let asset = host_asset()
+    if asset.is_empty() {
+        std.sys.Stdio.eprintln("gruv: no prebuilt release asset is available for ${platform_label()}; use scripts/install.sh --from-source")
+        return 1
+    }
+
+    let current_tag = "v${VERSION}"
+    let exe_raw = std.sys.Process.self_path() ?? ""
+    let exe = if exe_raw.is_empty() {
+        ""
+    } else {
+        std.sys.Fs.resolve(exe_raw) catch { std.sys.IoError { .. } => exe_raw.clone() }
+    }
+    let cur_hash = current_exe_hash(exe)
+
+    if check && !tag_clean.is_empty() {
+        let target_tag = normalize_tag(tag_clean)
+        if target_tag == current_tag {
+            say("gruv is up to date (${current_tag})\n")
+        } else {
+            say("update available: ${current_tag} -> ${target_tag}\n")
+        }
+        return 0
+    }
+
+    let dir = make_update_dir()
+    if dir.is_empty() {
+        std.sys.Stdio.eprintln("gruv: failed to create a temporary directory for update files")
+        return 1
+    }
+    defer { cleanup_update_dir(dir) }
+    let source = ReleaseSource { base_url: base.clone(), repo: repo.clone(), version_tag: tag_clean.clone() }
+
+    if check {
+        let side_urls = release_asset_urls(source, "${asset}.sha256")
+        let side_path = std.path.join(dir, "${asset}.sha256")
+        if download_first(side_urls, side_path) is .None {
+            std.sys.Stdio.eprintln("gruv: could not fetch the release checksum for ${asset} (try 'gruv update' or pass --version TAG)")
+            return 1
+        }
+        let side_opt: Option<str> = try std.sys.Fs.read_text(side_path)
+        let side_text = match side_opt {
+            .Some(t) => t,
+            .None => {
+                std.sys.Stdio.eprintln("gruv: could not read the downloaded release checksum for ${asset}")
+                return 1
+            },
+        }
+        let want = expected_checksum(side_text)
+        if want.is_empty() {
+            std.sys.Stdio.eprintln("gruv: invalid SHA-256 checksum file for ${asset}")
+            return 1
+        }
+        if cur_hash.is_empty() {
+            say("update available: ${current_tag} -> latest (${asset})\n")
+        } else if cur_hash == want {
+            say("gruv is up to date (${current_tag})\n")
+        } else {
+            say("update available: ${current_tag} -> latest (${asset})\n")
+        }
+        return 0
+    }
+
+    let dest = std.path.join(dir, asset)
+    let urls = release_asset_urls(source, asset)
+    let chosen = match download_first(urls, dest) {
+        .Some(url) => url,
+        .None => {
+            if tag_clean.is_empty() {
+                std.sys.Stdio.eprintln("gruv: failed to download ${asset} from the latest release (check network and repository; need curl, wget, or fetch)")
+            } else {
+                std.sys.Stdio.eprintln("gruv: failed to download ${asset} for version '${tag_clean}' (check network, tag, and repository; need curl, wget, or fetch)")
+            }
+            return 1
+        },
+    }
+    let side_path = std.path.join(dir, "${asset}.sha256")
+    let have_side = download_url("${chosen}.sha256", side_path)
+    let bytes_opt: Option<Vec<u8>> = try std.sys.Fs.read(dest)
+    let bytes = match bytes_opt {
+        .Some(b) => b,
+        .None => {
+            std.sys.Stdio.eprintln("gruv: failed to read the downloaded ${asset}")
+            return 1
+        },
+    }
+    if have_side {
+        let side_opt: Option<str> = try std.sys.Fs.read_text(side_path)
+        let side_text = match side_opt {
+            .Some(t) => t,
+            .None => {
+                std.sys.Stdio.eprintln("gruv: failed to read the downloaded release checksum for ${asset}")
+                return 1
+            },
+        }
+        if !checksum_matches(bytes.view_of(), side_text) {
+            std.sys.Stdio.eprintln("gruv: SHA-256 checksum verification failed for ${asset}; installed binary left unchanged")
+            return 1
+        }
+        say("verified SHA-256 checksum\n")
+    } else {
+        say("note: release checksum not available; skipping SHA-256 verification\n")
+    }
+
+    let dl_hash = sha256_hex(bytes.view_of())
+    if !cur_hash.is_empty() && cur_hash == dl_hash {
+        if tag_clean.is_empty() {
+            say("gruv is already up to date (${current_tag})\n")
+        } else {
+            say("gruv is already up to date (${normalize_tag(tag_clean)})\n")
+        }
+        return 0
+    }
+    if exe.is_empty() {
+        std.sys.Stdio.eprintln("gruv: cannot resolve the current executable path")
+        return 1
+    }
+    if !replace_executable(exe, bytes) {
+        std.sys.Stdio.eprintln("gruv: failed to replace ${exe}; installed binary left unchanged")
+        return 1
+    }
+    if tag_clean.is_empty() {
+        say("updated gruv: ${current_tag} -> latest release (${asset})\n")
+    } else {
+        say("updated gruv: ${current_tag} -> ${normalize_tag(tag_clean)}\n")
+    }
+    0
+}

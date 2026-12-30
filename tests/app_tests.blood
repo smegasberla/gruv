@@ -405,7 +405,7 @@ test "mouse click, drag selection, Trail click, close and switching" {
         let _ = send_key(mut app, ']', terminal.MOD_ALT)
         assert app.active == 1
 
-        // Clicking the × on the clean second pill closes it immediately.
+        // Hovering, dragging, releasing, or right-clicking the Trail close control is inert.
         let ex = editor_origin_x(app)
         let px0 = ex + 8
         let w0 = std.text.str_width(app.buffers[0].display_name())
@@ -413,6 +413,17 @@ test "mouse click, drag selection, Trail click, close and switching" {
         let px1 = px0 + pw0
         let w1 = std.text.str_width(app.buffers[1].display_name())
         let close1 = trail_pill_close_x(px1, w1, app.buffers[1].dirty_cache)
+        app.handle_mouse(terminal.MOUSE_MOVE, 0, close1.to_u32(), 0, 0)
+        app.handle_mouse(terminal.MOUSE_DRAG, 0, close1.to_u32(), 0, 0)
+        app.handle_mouse(terminal.MOUSE_RELEASE, 0, close1.to_u32(), 0, 0)
+        app.handle_mouse(terminal.MOUSE_PRESS, 1, close1.to_u32(), 0, 0)
+        app.handle_mouse(terminal.MOUSE_MOVE, 0, (px0 + 1).to_u32(), 0, 0)
+        assert app.buffers.len() == 2
+        assert app.active == 1
+        assert !app.close_armed
+        assert app.buffers[0].is_dirty()
+
+        // Clicking the × on the clean second pill closes it immediately.
         app.handle_mouse(terminal.MOUSE_PRESS, 0, close1.to_u32(), 0, 0)
         assert app.buffers.len() == 1
         assert app.active == 0

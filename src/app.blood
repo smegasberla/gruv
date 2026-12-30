@@ -1495,6 +1495,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
     }
 
     if y == 0 && x >= ex {
+        if kind != terminal.MOUSE_PRESS || button != 0 { return }
         let px: u64 = ex + 8
         let k: u64 = 0
         while k < a.buffers.len() {
