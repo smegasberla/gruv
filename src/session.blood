@@ -90,10 +90,11 @@ pub fn App.save_session(mut a: App) needs { std.sys.Fs } {
     } else {
         ""
     }
+    let committed_theme = if a.theme_preview_active { a.theme_preview_prev_id.clone() } else { a.theme_id.clone() }
     let state = SessionState {
         version: 1,
         root: a.sidebar.root.clone(),
-        theme_id: a.theme_id.clone(),
+        theme_id: committed_theme,
         active: a.active,
         files: move files,
         sidebar_visible: a.sidebar.visible,

@@ -12,12 +12,12 @@ priv fn new_scratch_app(mut a: App) {
     a.close_armed = false
 }
 
-priv fn send_key(mut a: App, c: u32, mods: u8) -> bool needs { std.sys.Fs } {
+priv fn send_key(mut a: App, c: u32, mods: u8) -> bool needs { std.sys.Fs, std.sys.Process } {
     a.handle_key(c, mods, terminal.KEY_PRESS)
 }
 
 test "sidebar focus toggle via Ctrl+O, Alt+e, Esc and F2 visibility" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         app.sidebar.rebuild()
@@ -51,7 +51,7 @@ test "sidebar focus toggle via Ctrl+O, Alt+e, Esc and F2 visibility" {
 }
 
 test "sidebar filter and Enter open file into editor" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         app.sidebar.rebuild()
@@ -84,7 +84,7 @@ test "sidebar filter and Enter open file into editor" {
 }
 
 test "editing keys, undo/redo, save and dirty close/quit guards" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-edit")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let path = td.join("note.blood")?
@@ -129,7 +129,7 @@ test "editing keys, undo/redo, save and dirty close/quit guards" {
 }
 
 test "startup never synthesizes untitled buffers" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-start")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path()
@@ -154,7 +154,7 @@ test "startup never synthesizes untitled buffers" {
 }
 
 test "Thumb Layer widen shrink change delete yank paste" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         new_scratch_app(mut app)
@@ -193,7 +193,7 @@ test "Thumb Layer widen shrink change delete yank paste" {
 }
 
 test "Thumb Layer Alt+C changes word and Alt+D cuts line" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         new_scratch_app(mut app)
@@ -244,7 +244,7 @@ test "line operations comment toggle duplicate indent move" {
 }
 
 test "find live, step, replace current and replace all" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         new_scratch_app(mut app)
@@ -279,7 +279,7 @@ test "find live, step, replace current and replace all" {
 }
 
 test "Quick Open lens opens matching project file" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         let _ = send_key(mut app, 'p', terminal.MOD_CTRL)
@@ -298,7 +298,7 @@ test "Quick Open lens opens matching project file" {
 }
 
 test "rename identifier in file via Alt+R prompt" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         new_scratch_app(mut app)
@@ -320,7 +320,7 @@ test "rename identifier in file via Alt+R prompt" {
 }
 
 test "sidebar new, rename, and double-Delete file operations" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-sb")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path()
@@ -378,7 +378,7 @@ test "sidebar new, rename, and double-Delete file operations" {
 }
 
 test "mouse click, drag selection, Trail click, close and switching" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
         new_scratch_app(mut app)
@@ -440,7 +440,7 @@ test "mouse click, drag selection, Trail click, close and switching" {
 }
 
 test "editor wheel scroll is independent of caret and reaches document bounds" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-scroll")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let path = std.path.join(td.path(), "long.txt")

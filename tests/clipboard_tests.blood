@@ -1,0 +1,99 @@
+namespace gruv
+
+priv layer ClipboardExternalProcess: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Output {
+            status: std.sys.Exit.Code { code: 0u8 },
+            stdout: "from os\r\nline\x07\tend",
+            stderr: "",
+        }
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv layer ClipboardMissingProcess: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv fn new_scratch_clip(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
+test "paste prefers the real OS clipboard and sanitizes control bytes" {
+    provide { std.sys.SystemFs, ClipboardExternalProcess } {
+        let app = App.new("/tmp")
+        new_scratch_clip(mut app)
+        app.buffers[0].insert_text("x")
+        app.buffers[0].set_caret(1, false)
+        app.clipboard = "internal"
+        let _ = app.handle_key('v', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "xfrom os\nline\tend"
+        // Alt+P follows the same OS-first path.
+        app.buffers[0].select_all()
+        let _ = app.buffers[0].replace_selection("")
+        app.buffers[0].set_caret(0, false)
+        let _ = app.handle_key('p', terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "from os\nline\tend"
+    }
+}
+
+test "paste falls back to internal clipboard when OS clipboard tool is absent or empty" {
+    provide { std.sys.SystemFs, ClipboardMissingProcess } {
+        let app = App.new("/tmp")
+        new_scratch_clip(mut app)
+        app.buffers[0].insert_text("x")
+        app.buffers[0].set_caret(1, false)
+        app.clipboard = "internal"
+        let _ = app.handle_key('v', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "xinternal"
+    }
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
+        let app = App.new("/tmp")
+        new_scratch_clip(mut app)
+        app.buffers[0].insert_text("x")
+        app.buffers[0].set_caret(1, false)
+        app.clipboard = "internal"
+        let _ = app.handle_key('p', terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert app.buffers[0].doc.to_str() == "xinternal"
+    }
+}
+
+test "copy updates internal clipboard and OSC52 even when no native writer is available" {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
+        let app = App.new("/tmp")
+        new_scratch_clip(mut app)
+        app.buffers[0].insert_text("hello")
+        app.buffers[0].select_all()
+        let _ = app.handle_key('c', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert app.clipboard == "hello"
+        assert app.osc52_clipboard.len() > 0
+        assert !write_system_clipboard("hello")
+    }
+}

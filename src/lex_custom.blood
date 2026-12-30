@@ -516,8 +516,10 @@ fn lex_code_line(cfg: LexCfg, st: u64, line: str, mut out: Vec<syntax.Span>) -> 
             continue
         }
 
-        // 4. Line comment.
-        if lc_len > 0 && at + lc_len <= n && line[at..at + lc_len] == cfg.line_cmt {
+        // 4. Line comment. Facet accepts both `#` and `//` comments.
+        let facet_slash = cfg.id == "facet" && at + 1 < n && line.byte(at) == '/' && line.byte(at + 1) == '/'
+        let line_long_enough = lc_len > 0 && at + lc_len <= n && line[at..at + lc_len] == cfg.line_cmt
+        if line_long_enough || facet_slash {
             cemit(mut out, at, n, syntax.Tone.Comment)
             return cs_pack(0, 0)
         }
@@ -531,7 +533,7 @@ fn lex_code_line(cfg: LexCfg, st: u64, line: str, mut out: Vec<syntax.Span>) -> 
         }
 
         // C#-style # directives (only when '#' is not a comment marker).
-        if c == '#' && cfg.line_cmt != "#" {
+        if c == '#' && cfg.line_cmt != "#" && cfg.id != "facet" {
             let s = at
             let k = at
             while k < n && line.byte(k) != ' ' && line.byte(k) != '\t' { k += 1 }

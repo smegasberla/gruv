@@ -506,12 +506,23 @@ priv fn apply_palette_color(p: Palette, key: str, rgb: u32) -> Palette {
     p
 }
 
+priv fn is_scratch_theme_base(key: str, from_scratch: bool) -> bool {
+    if from_scratch { return true }
+    let k = ascii_lower_copy(key.trim())
+    k == "none" || k == "blank" || k == "raw" || k == "scratch"
+}
+
 priv fn parse_custom_theme(text: str, id: str, fallback_name: str) -> ThemeDef fails { std.json.Bad } {
     let c = std.json.Cursor.new(text)
     let name = c.str_or("name", fallback_name)?
     let base_key = c.str_or("base", "")?
+    let from_scratch = c.bool_or("from_scratch", false)?
     let kind = c.str_or("type", "")?
-    let palette = builtin_palette_for(base_key) ?? Palette {}
+    let palette = if is_scratch_theme_base(base_key, from_scratch) {
+        blank_palette()
+    } else {
+        builtin_palette_for(base_key) ?? Palette {}
+    }
     let it = c
     loop {
         let .Some(f) = it.next_field()? else { break }
@@ -530,7 +541,7 @@ priv fn parse_custom_theme(text: str, id: str, fallback_name: str) -> ThemeDef f
                     }
                 }
             }
-        } else if key != "name" && key != "base" && key != "type" && key != "author" {
+        } else if key != "name" && key != "base" && key != "type" && key != "author" && key != "from_scratch" {
             if f.value.kind()? == std.json.Kind.Str {
                 let sv = f.value.as_str()?
                 if parse_hex_color(sv) is .Some(rgb) {
@@ -603,6 +614,37 @@ priv fn custom_theme_id(stem: str) -> str {
     }
     if out.ends_with("-") { return out[0..out.len() - 1].clone() }
     out
+}
+
+/// Snapshots the committed theme before command-palette live preview begins.
+pub fn App.begin_theme_preview(mut a: App) {
+    a.theme_preview_prev_id = a.theme_id.clone()
+    a.theme_preview_prev_name = a.theme_name.clone()
+    a.theme_preview_prev_palette = a.palette.clone()
+    a.theme_preview_active = false
+}
+
+/// Restores the theme committed before the current live preview, if one is active.
+pub fn App.cancel_theme_preview(mut a: App) {
+    if a.theme_preview_active {
+        a.theme_id = a.theme_preview_prev_id.clone()
+        a.theme_name = a.theme_preview_prev_name.clone()
+        a.palette = a.theme_preview_prev_palette.clone()
+        a.theme_preview_active = false
+    }
+}
+
+/// Applies a theme palette for live preview without persisting the session.
+pub fn App.preview_theme_at(mut a: App, ti: u64) -> bool {
+    if ti >= a.themes.len() { return false }
+    if a.theme_preview_prev_id.is_empty() {
+        a.begin_theme_preview()
+    }
+    a.palette = a.themes[ti].palette.clone()
+    a.theme_id = a.themes[ti].id.clone()
+    a.theme_name = a.themes[ti].name.clone()
+    a.theme_preview_active = true
+    true
 }
 
 /// Applies a palette by theme id without touching status text.

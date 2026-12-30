@@ -54,7 +54,7 @@ test "built-in theme registry keeps Ember default and has unique themes" {
 }
 
 test "command palette selects a theme and painting follows its palette" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
         let app = App.new("/tmp")
         new_scratch_theme(mut app)
         app.buffers[0].insert_text("fn demo() {}\n")
@@ -135,7 +135,7 @@ test "custom theme JSON supports bases, section overrides, and aliases" {
 }
 
 test "custom theme files load, reload, and run from the command palette" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let dir = "/themes"
         let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => assert false }
         let _ = std.sys.write_text("${dir}/lagoon.json", "{\"name\":\"Lagoon\",\"colors\":{\"bg\":\"#0A2233\",\"accent\":\"#33DDBB\",\"keyword\":\"#FFAA55\"}}") catch { std.sys.IoError { .. } => assert false }
@@ -176,5 +176,172 @@ test "custom theme files load, reload, and run from the command palette" {
         assert app.palette.bg == terminal.hex_color(0x0A2233)
         assert app.palette.accent == terminal.hex_color(0x33DDBB)
         assert app.status == "theme: Lagoon"
+    }
+}
+
+test "custom themes can start from scratch instead of inheriting a built-in base" {
+    let blank = blank_palette()
+    assert blank.bg != pal().bg
+    assert blank.sidebar_bg != pal().sidebar_bg
+    assert blank.accent != pal().accent
+    assert blank.syn_string != pal().syn_string
+
+    let from_none = "{\"name\":\"Raw Dark\",\"base\":\"none\",\"colors\":{\"bg\":\"#123456\",\"keyword\":\"#FAFAFA\"}}"
+    match custom_theme_from_json(from_none, "custom-raw-dark", "fallback") {
+        .Some(t) => {
+            assert t.name == "Raw Dark"
+            assert t.palette.bg == terminal.hex_color(0x123456)
+            assert t.palette.syn_keyword == terminal.hex_color(0xFAFAFA)
+            // Omitted fields come from the neutral scratch palette, not Ember.
+            assert t.palette.sidebar_bg == blank.sidebar_bg
+            assert t.palette.syn_string == blank.syn_string
+            assert t.palette.accent == blank.accent
+        },
+        .None => assert false,
+    }
+
+    let flag = "{\"name\":\"Scratch Light\",\"from_scratch\":true,\"type\":\"light\",\"accent\":\"#FF0088\"}"
+    match custom_theme_from_json(flag, "custom-scratch-light", "fallback") {
+        .Some(t) => {
+            assert t.hint == "custom light"
+            assert t.palette.accent == terminal.hex_color(0xFF0088)
+            assert t.palette.bg == blank.bg
+            assert t.palette.fg == blank.fg
+            assert t.palette.syn_comment == blank.syn_comment
+        },
+        .None => assert false,
+    }
+
+    // Scratch aliases work and are case-insensitive.
+    let raw = "{\"name\":\"Raw Alias\",\"base\":\"RAW\"}"
+    match custom_theme_from_json(raw, "custom-raw-alias", "fallback") {
+        .Some(t) => {
+            assert t.palette.bg == blank.bg
+            assert t.palette.accent == blank.accent
+        },
+        .None => assert false,
+    }
+}
+
+test "theme palette previews live, reverts on cancel, and commits on Enter or click" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-theme-preview")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let session = std.path.join(td.path(), "session.json")
+        let note = std.path.join(td.path(), "note.blood")
+        std.sys.write_text(note, "fn demo() {}\n")?
+        let app = App.new(td.path())
+        app.session_path = session.clone()
+        app.cols = 120
+        app.rows = 36
+        assert app.open_path(note)
+        app.buffers[0].set_caret(0, false)
+
+        // Selecting a theme command previews without committing or saving.
+        app.open_command_palette()
+        for s in "tokyo".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.cmd_open
+        assert app.cmd_items.len() > 0 && app.cmd_items[0].id == 101
+        assert app.theme_preview_active
+        assert app.theme_id == "tokyo-night"
+        assert app.theme_name == "Tokyo Night"
+        assert app.palette.bg == terminal.hex_color(0x1A1B26)
+        assert app.palette.syn_keyword == terminal.hex_color(0xBB9AF7)
+
+        // The editor paints the preview palette right away.
+        app.prepare_frame()
+        let g = terminal.new_grid(120, 36)
+        paint(mut g, app)
+        assert terminal.cell_style(g, 110, 20).bg == terminal.hex_color(0x1A1B26)
+
+        // Saving during preview persists the committed theme, not the preview.
+        app.save_session()
+        let probe = App.new(td.path())
+        assert probe.load_session_from(session)
+        assert probe.theme_id == "ember-darkroom"
+        assert probe.palette.bg == pal().bg
+
+        // Esc cancels the preview and restores the previous theme.
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open
+        assert !app.theme_preview_active
+        assert app.theme_id == "ember-darkroom"
+        assert app.theme_name == "Ember Darkroom"
+        assert app.palette.bg == pal().bg
+        assert app.palette.syn_keyword == pal().syn_keyword
+
+        // Moving to a non-theme command also restores the previous theme.
+        app.open_command_palette()
+        for s in "tokyo".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.theme_preview_active && app.theme_id == "tokyo-night"
+        for _ in 0..5 {
+            let _ = app.handle_key(terminal.KEY_BACKSPACE, 0, terminal.KEY_PRESS)
+        }
+        assert app.cmd_open
+        assert app.cmd_query.is_empty()
+        assert !app.theme_preview_active
+        assert app.theme_id == "ember-darkroom"
+        assert app.palette.bg == pal().bg
+        for s in "quit".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        let has_quit = false
+        for c in app.cmd_items {
+            if c.id == 24 { has_quit = true }
+        }
+        assert has_quit
+        assert !app.theme_preview_active
+        assert app.theme_id == "ember-darkroom"
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+
+        // Clicking outside the palette cancels preview too.
+        app.open_command_palette()
+        for s in "nord".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.theme_preview_active && app.theme_id == "nord"
+        assert app.palette.bg == terminal.hex_color(0x2E3440)
+        let _ = app.handle_mouse(terminal.MOUSE_PRESS, 0, 1u32, 25u32, 0)
+        assert !app.cmd_open
+        assert !app.theme_preview_active
+        assert app.theme_id == "ember-darkroom"
+        assert app.palette.bg == pal().bg
+
+        // Enter commits the selected theme and persists it to the session.
+        app.open_command_palette()
+        for s in "tokyo".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.theme_preview_active && app.theme_id == "tokyo-night"
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open
+        assert !app.theme_preview_active
+        assert app.theme_id == "tokyo-night"
+        assert app.theme_name == "Tokyo Night"
+        assert app.palette.bg == terminal.hex_color(0x1A1B26)
+        assert app.status == "theme: Tokyo Night"
+        let after_enter = App.new(td.path())
+        assert after_enter.load_session_from(session)
+        assert after_enter.theme_id == "tokyo-night"
+
+        // Clicking a theme row previews and commits that row.
+        app.open_command_palette()
+        for s in "nord".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert app.theme_preview_active && app.theme_id == "nord"
+        let geom = palette_box_geom(app.cols, app.rows)
+        let idx = app.cmd_sel - app.cmd_scroll
+        let _ = app.handle_mouse(terminal.MOUSE_PRESS, 0, (geom.0 + 6).to_u32(), (geom.1 + 3 + idx).to_u32(), 0)
+        assert !app.cmd_open
+        assert !app.theme_preview_active
+        assert app.theme_id == "nord"
+        assert app.theme_name == "Nord"
+        assert app.palette.bg == terminal.hex_color(0x2E3440)
+        assert app.status == "theme: Nord"
     }
 }

@@ -51,6 +51,8 @@ pub fn palette_box_geom(cols: u64, rows: u64) -> (u64, u64, u64, u64) {
 }
 
 pub fn App.open_command_palette(mut a: App) {
+    a.cancel_theme_preview()
+    a.begin_theme_preview()
     a.cmd_open = true
     a.cmd_query = ""
     a.cmd_sel = 0
@@ -63,6 +65,23 @@ pub fn App.open_command_palette(mut a: App) {
     a.side_prompt_mode = 0
     a.sidebar_focus = false
     a.cmd_refresh()
+}
+
+/// Keeps the editor palette in sync with the selected palette row: Theme: <name>
+/// rows preview live without saving; anything else restores the committed theme.
+pub fn sync_command_theme_preview(mut a: App) {
+    if !a.cmd_open { return }
+    if a.cmd_sel < a.cmd_items.len() {
+        let id = a.cmd_items[a.cmd_sel].id
+        if id >= 100 && id - 100 < a.themes.len() {
+            let ti = id - 100
+            if !a.theme_preview_active || a.theme_id != a.themes[ti].id {
+                let _ = a.preview_theme_at(ti)
+            }
+            return
+        }
+    }
+    a.cancel_theme_preview()
 }
 
 pub fn App.cmd_refresh(mut a: App) {
@@ -103,11 +122,18 @@ pub fn App.cmd_refresh(mut a: App) {
     a.cmd_items = move matched
     a.cmd_sel = 0
     a.cmd_scroll = 0
+    sync_command_theme_preview(mut a)
 }
 
 pub fn App.run_command(mut a: App, id: u64) -> bool needs { std.sys.Fs } {
     a.cmd_open = false
     a.close_completion()
+    if id >= 100 && id - 100 < a.themes.len() {
+        // Enter/click commits the previewed palette and persists it below.
+        a.theme_preview_active = false
+    } else {
+        a.cancel_theme_preview()
+    }
     if id == 24 { return a.request_quit() }
     if id == 1 { a.focus_sidebar(); return false }
     if id == 2 { a.toggle_sidebar_visible(); return false }
@@ -209,10 +235,12 @@ priv fn cmd_scroll_sel(mut a: App) {
 
 priv fn handle_cmd_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
     if code == terminal.KEY_ESCAPE {
+        a.cancel_theme_preview()
         a.cmd_open = false
         return false
     }
     if ctrl && !alt && matches_letter(code, 'q') {
+        a.cancel_theme_preview()
         a.cmd_open = false
         return a.request_quit()
     }
@@ -221,6 +249,7 @@ priv fn handle_cmd_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool
             let id = a.cmd_items[a.cmd_sel].id
             return a.run_command(id)
         }
+        a.cancel_theme_preview()
         a.cmd_open = false
         return false
     }
@@ -241,5 +270,6 @@ priv fn handle_cmd_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool
         return false
     }
     cmd_scroll_sel(mut a)
+    sync_command_theme_preview(mut a)
     false
 }

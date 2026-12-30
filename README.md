@@ -11,7 +11,7 @@
 <p align="center">
   <img alt="Milestone 1" src="https://img.shields.io/badge/milestone-M1-FF6B45?style=flat-square&labelColor=191512">
   <img alt="Blood 0.0.25" src="https://img.shields.io/badge/Blood-0.0.25-EDB55E?style=flat-square&labelColor=191512">
-  <img alt="80 languages" src="https://img.shields.io/badge/languages-80-7CC5BE?style=flat-square&labelColor=191512">
+  <img alt="84 languages" src="https://img.shields.io/badge/languages-84-7CC5BE?style=flat-square&labelColor=191512">
   <img alt="35 themes" src="https://img.shields.io/badge/themes-35-CEA0E8?style=flat-square&labelColor=191512">
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20BSD%20%7C%20Windows-EDE3D2?style=flat-square&labelColor=191512">
 </p>
@@ -131,18 +131,20 @@ Command names take precedence over bare paths; open a file literally named `upda
 - **Trail Bar** (row 0) showing open buffers with per-language Nerd Font icons, dirty `●` indicators, a per-file `×` close control on the right side of every pill, and active pill highlight (`Alt+Tab` cycles them, left-click a pill to switch, left-click `×` to close), replacing tab bars and jump lists. Hovering, dragging, releasing, or right-clicking the Trail Bar never switches or closes buffers.
 - **Session persistence** (`src/session.blood`): the selected theme, open files, active buffer, per-buffer caret/scroll positions, sidebar visibility, expanded folders, and sidebar selection are saved as JSON and restored on the next launch. Missing files are skipped, malformed session files are ignored, and no untitled buffer is created. The default session path is `$XDG_CONFIG_HOME/gruv/session.json` (or `~/.config/gruv/session.json`), `%APPDATA%\gruv\session.json` on Windows, or `.gruv/session.json` as a fallback; override it with `GRUV_SESSION_FILE`.
 - **Ribbon** (bottom row) with live context (`file line:col` or sidebar help), context key hints, LSP server status (`lsp: clangd ready`, etc.), and transient status messages.
-- **Language & folder icons:** colored single-cell Nerd Font icons for folders (open/closed), special filenames (`.gitignore`, `README.md`, `Dockerfile`, `package.json`, `CMakeLists.txt`, etc.), and all 80 built-in languages (with the language registry as the fallback for every recognized extension and filename) in the sidebar, Trail Bar, and Quick Open lens. Requires a Nerd Font (verified with JetBrainsMono Nerd Font Mono).
+- **Language & folder icons:** colored single-cell Nerd Font icons for folders (open/closed), special filenames (`.gitignore`, `README.md`, `Dockerfile`, `package.json`, `CMakeLists.txt`, `prism.json`, `prism-package.json`, `Facet`, etc.), and all 84 built-in languages (with the language registry as the fallback for every recognized extension and filename) in the sidebar, Trail Bar, and Quick Open lens. Requires a Nerd Font (verified with JetBrainsMono Nerd Font Mono).
 - **Command Palette** (`src/commands.blood`): open with `F1`, `Ctrl+Shift+P`, or `Alt+X` to search and run editor, file, view, HTML, and LSP commands by keyboard or mouse, with subsequence fuzzy ranking and a compact floating box.
 - **Themes:** Ember Darkroom remains the default (`src/palette.blood`, `design/palette.json`), with 35 built-in light and dark themes plus custom JSON themes selectable from the Command Palette (`src/themes.blood`). See [Themes](#themes).
 
 ### Language intelligence
 
-- **Built-in syntax highlighting for 80 languages** (`src/langs.blood`, `src/lex_custom.blood`, `pkg/syntax`): native `pkg/syntax` grammars for Blood, Rust, Python, JS/TS/JSX/TSX, C/C++/Objective-C, Swift, Kotlin, Shell, JSON, SQL, YAML, TOML, and Diff; plus Gruv's own line lexer for markup (HTML/XML/Vue/Svelte/Astro), CSS/SCSS/Less, Markdown, and 50+ code languages (Go, Zig, Java, C#, F#, Scala, Dart, D, Nim, Odin, Crystal, V, Pascal, Fortran, Ada, Assembly, Verilog, Solidity, Haskell, Elm, OCaml, ReasonML, ReScript, Elixir, Erlang, Clojure, Lisp, Scheme, Racket, PureScript, Ruby, PHP, Perl, Lua, R, Julia, Tcl, GDScript, Raku, VHDL, Nix, Terraform/HCL, Dockerfile, Make, CMake, INI, dotenv, gitignore, Protobuf, GraphQL, Prisma, LaTeX, Typst, Bazel). Per-line lexer checkpoints/state are cached on the `Buffer`, so painting only lexes visible lines. Comment toggling uses each language's real line marker or block-comment delimiters, and IntelliSense keywords come from the same registry.
+- **Built-in syntax highlighting for 84 languages** (`src/langs.blood`, `src/lex_custom.blood`, `pkg/syntax`): native `pkg/syntax` grammars for Blood, Rust, Python, JS/TS/JSX/TSX, C/C++/Objective-C, Swift, Kotlin, Shell, JSON, SQL, YAML, TOML, and Diff; plus Gruv's own line lexer for markup (HTML/XML/Vue/Svelte/Astro), CSS/SCSS/Less, Markdown, and 50+ code languages (Go, Zig, Java, C#, F#, Scala, Dart, D, Nim, Odin, Crystal, V, Pascal, Fortran, Ada, Assembly, Verilog, Solidity, Haskell, Elm, OCaml, ReasonML, ReScript, Elixir, Erlang, Clojure, Lisp, Scheme, Racket, PureScript, Ruby, PHP, Perl, Lua, R, Julia, Tcl, GDScript, Raku, VHDL, Nix, Terraform/HCL, Dockerfile, Make, CMake, INI, dotenv, gitignore, Protobuf, GraphQL, Prisma, LaTeX, Typst, Bazel, Prism, PrismX, Facet, and Prism manifests). Per-line lexer checkpoints/state are cached on the `Buffer`, so painting only lexes visible lines. Comment toggling uses each language's real line marker or block-comment delimiters, and IntelliSense keywords come from the same registry.
+- **Data-driven Prism support** (`src/semantic.blood`, `src/lsp_client.blood`): `.prism`/`.pri`, `.prismx`, `.facet`/`Facet`, and `prism.json`/`prism-package.json` start Prism's own `prism lsp --quiet` server with the correct per-document language id. Prism's live LSP semantic-token legend is decoded and overlaid on Gruv's vocabulary-free fallback lexer, so new Prism keywords and token kinds highlight without updating Gruv; completion, hover, diagnostics, and go-to-definition also flow through the same LSP client.
 - **Multi-language LSP & IntelliSense** (`src/lsp_client.blood`, `src/lsp.blood`): non-blocking JSON-RPC client that starts the language server for the active file on demand, syncs open buffers (`didOpen`/`didChange`), shows completion popups (manual `Ctrl+Space` or auto while typing), hover documentation (`Ctrl+K`), go-to-definition (`F12`), and inline + gutter diagnostics. Includes instant local keyword/buffer-identifier IntelliSense for every language and as a fallback while a server starts or when one is not installed.
+- **System clipboard** (`src/clipboard.blood`): `Ctrl+C`/`Ctrl+X`/`Ctrl+V` and Thumb Layer copies read and write the real OS clipboard when a platform tool is available — `wl-copy`/`wl-paste`, `xclip`, or `xsel` on Linux/BSD, `pbcopy`/`pbpaste` on macOS, and PowerShell `Get-Clipboard`/`Set-Clipboard` on Windows. Pasted clipboard text is sanitized (CRLF normalized, control bytes stripped); Gruv still keeps its internal clipboard and OSC 52 fallback, and terminal bracketed paste continues to work when no native tool is installed.
 
 ## Built-in languages
 
-`src/langs.blood` registers 80 canonical languages (191 extensions plus special filenames such as `Dockerfile`, `Makefile`, `CMakeLists.txt`, `.gitignore`, `.env`, and `README`). Highlighting comes from `pkg/syntax` where a native grammar exists, otherwise from Gruv's own lexer in `src/lex_custom.blood` (nested block comments, multiline strings, Markdown fences, CSS selectors/properties, and markup tags/attributes). Every registered language also provides a comment marker or block delimiters, keywords/types/constants for IntelliSense, an indent width, a Nerd Font icon, and (where a standard server exists) an LSP mapping.
+`src/langs.blood` registers 84 canonical languages (195 extensions plus special filenames such as `Dockerfile`, `Makefile`, `CMakeLists.txt`, `.gitignore`, `.env`, `Facet`, `prism.json`, `prism-package.json`, and `README`). Highlighting comes from `pkg/syntax` where a native grammar exists, otherwise from Gruv's own lexer in `src/lex_custom.blood` (nested block comments, multiline strings, Markdown fences, CSS selectors/properties, and markup tags/attributes). Every registered language also provides a comment marker or block delimiters, keywords/types/constants for IntelliSense, an indent width, a Nerd Font icon, and (where a standard server exists) an LSP mapping.
 
 | Group | Languages and extensions |
 |---|---|
@@ -152,6 +154,7 @@ Command names take precedence over bare paths; open a file literally named `upda
 | Functional (12) | Haskell (`.hs`, `.lhs`, `stack.yaml`) · Elm (`.elm`, `elm.json`) · OCaml (`.ml`, `.mli`) · ReasonML (`.re`, `.rei`) · ReScript (`.res`, `.resi`) · Elixir (`.ex`, `.exs`, `mix.exs`) · Erlang (`.erl`, `.hrl`, `rebar.config`) · Clojure (`.clj`, `.cljs`, `.cljc`, `.edn`) · Common Lisp (`.lisp`, `.lsp`, `.cl`, `.asd`) · Scheme (`.scm`, `.ss`, `.sld`) · Racket (`.rkt`, `.rktl`) · PureScript (`.purs`) |
 | Scripting & dynamic (10) | Ruby (`.rb`, `.rake`, `.ru`, `.gemspec`, `Gemfile`, `Rakefile`) · PHP (`.php`, `.php3`, `.php4`, `.php5`, `.phtml`) · Perl (`.pl`, `.pm`, `.t`, `.ps1m`) · Lua (`.lua`, `.luau`) · R (`.r`, `.Rprofile`, `.Renviron`) · Julia (`.jl`) · Tcl (`.tcl`, `.tk`, `.itcl`) · GDScript (`.gd`, `.tscn`, `.tres`, `project.godot`) · Raku (`.raku`, `.rakumod`, `.pm6`, `.pl6`) · VHDL (`.vhd`, `.vhdl`) |
 | Config, infra & typesetting (14) | Nix (`.nix`, `flake.lock`) · Terraform/HCL (`.tf`, `.tfvars`, `.hcl`) · Dockerfile (`Dockerfile`) · Make (`.mk`, `.makefile`, `.mak`, `Makefile`, `GNUmakefile`) · CMake (`.cmake`, `CMakeLists.txt`) · INI/Properties (`.ini`, `.cfg`, `.properties`, `.conf`, `.editorconfig`, `.gitconfig`, `.npmrc`) · dotenv (`.env`, `env`, `.env.example`, `.env.local`) · gitignore (`.gitignore`, `.gitattributes`, `.gitmodules`) · Protobuf (`.proto`) · GraphQL (`.graphql`, `.gql`) · Prisma (`.prisma`) · LaTeX (`.tex`, `.ltx`, `.sty`, `.cls`, `.bib`) · Typst (`.typ`) · Bazel/Starlark (`.bzl`, `.star`, `.bazel`, `BUILD`, `WORKSPACE`) |
+| Prism family (4) | Prism (`.prism`, `.pri`) · PrismX (`.prismx`) · Facet (`.facet`, `Facet`) · Prism manifests (`prism.json`, `prism-package.json`) |
 
 Files whose extension is not recognized fall back to a plain/generic lexer.
 
@@ -164,11 +167,12 @@ Ember Darkroom is still the default theme. Gruv ships 35 built-in themes in `src
 
 Switch themes from the Command Palette (`F1`, `Ctrl+Shift+P`, or `Alt+X`):
 
-- Type `theme` to filter every `Theme: <name>` command, then press `Enter` to apply the highlighted theme. The whole editor canvas, sidebar, popups, selection, syntax colors, and ribbon update immediately.
+- Type `theme` to filter every `Theme: <name>` command. Highlighting or moving onto a theme command previews it live across the whole editor canvas, sidebar, popups, selection, syntax colors, and ribbon without saving it.
+- Press `Enter` (or click the row) on a `Theme: <name>` command to commit and persist that theme. Move to a non-theme command, press `Esc`, or click outside the palette to cancel the preview and restore the previously committed theme. Saving the session while a preview is active keeps the committed theme, not the preview.
 - `Theme: Next Theme` cycles through built-in and loaded custom themes.
 - `Theme: Reload Custom Themes` rescans the custom theme directories without restarting Gruv.
 
-The selected theme is persisted in the session file (`$XDG_CONFIG_HOME/gruv/session.json`, `~/.config/gruv/session.json`, or `GRUV_SESSION_FILE`) and restored on the next launch, including loaded custom themes.
+The selected committed theme is persisted in the session file (`$XDG_CONFIG_HOME/gruv/session.json`, `~/.config/gruv/session.json`, or `GRUV_SESSION_FILE`) and restored on the next launch, including loaded custom themes.
 
 ### Custom themes
 
@@ -180,6 +184,8 @@ Drop `.json` files into any of these directories (all are scanned):
 - `.gruv/themes` inside the current project root
 
 Set `GRUV_THEMES_DIR=/path/to/dir` to scan a single directory instead. Each file is optional and invalid files are skipped; reload with `Theme: Reload Custom Themes` after editing. The file name becomes the theme id (`my-theme.json` → `custom-my-theme`).
+
+Custom themes can either inherit a built-in base or start completely from scratch:
 
 ```json
 {
@@ -196,13 +202,32 @@ Set `GRUV_THEMES_DIR=/path/to/dir` to scan a single directory instead. Each file
 }
 ```
 
+```json
+{
+  "name": "My Scratch Theme",
+  "base": "none",
+  "type": "dark",
+  "colors": {
+    "bg": "#101014",
+    "sidebar_bg": "#0C0C10",
+    "fg": "#E8E8F0",
+    "accent": "#8AB4F8",
+    "keyword": "#C792EA",
+    "string": "#A5D6A7",
+    "number": "#F78C6C",
+    "comment": "#6C7086"
+  }
+}
+```
+
 - `name` is shown in the palette command (`Theme: My Custom Theme`); it defaults to the file name.
 - `base` is any built-in theme id or name (case-insensitive); omitted `base` inherits from Ember Darkroom. Any omitted color inherits from the base palette.
-- `colors` accepts Palette field names (`bg`, `sidebar_bg`, `header_bg`, `cursor_line_bg`, `selection_bg`, `find_match_bg`, `lens_bg`, `border`, `border_bright`, `scope_rail`, `fg`, `fg_muted`, `fg_dim`, `accent`, `accent_soft`, `accent_fg`, `warning`, `danger`, `syn_keyword`, `syn_string`, etc.). You can also place the same keys at the top level or group them under `ui` and `syntax`. Short aliases such as `keyword`, `function`, `type`, `string`, `number`, `constant`, `field`, `comment`, `operator`, `punctuation`, and `variable` are accepted too.
+- For a completely custom theme that inherits nothing from Ember, use `"base": "none"` (aliases: `"blank"`, `"raw"`, `"scratch"`) or `"from_scratch": true`. Unspecified fields start from the neutral `blank_palette()` grayscale defaults, and scratch mode still applies every color you provide.
+- `colors` accepts every Palette field name: `bg`, `sidebar_bg`, `trail_bg`, `ribbon_bg`, `header_bg`, `cursor_line_bg`, `selection_bg`, `find_match_bg`, `lens_bg`, `hover_bg`, `active_pill_bg`, `sidebar_active_bg`, `sidebar_sel_bg`, `border`, `border_bright`, `scope_rail`, `scope_rail_hot`, `fg`, `fg_muted`, `fg_dim`, `fg_faint`, `line_no`, `line_no_active`, `accent`, `accent_soft`, `accent_fg`, `brass`, `sage`, `warning`, `danger`, `syn_keyword`, `syn_control`, `syn_function`, `syn_type`, `syn_string`, `syn_number`, `syn_const`, `syn_prop`, `syn_comment`, `syn_op`, `syn_punct`, and `syn_plain`. You can also place the same keys at the top level or group them under `ui` and `syntax`. Short aliases such as `keyword`, `function`, `type`, `string`, `number`, `constant`, `field`, `comment`, `operator`, `punctuation`, and `variable` are accepted too.
 - Colors accept `#rgb`, `#rrggbb`, or `#rrggbbaa` (alpha is ignored).
 - Setting `accent` also updates `syn_control` unless `control` is overridden separately. Unknown keys are ignored, so extra metadata is safe.
 
-A copyable starting point lives at `design/custom-theme.example.json`.
+Copyable starting points live at `design/custom-theme.example.json` (built-in base inheritance) and `design/scratch-theme.example.json` (full from-scratch palette).
 
 ## Prerequisites & package resolution
 
@@ -241,7 +266,7 @@ blood build -o ./gruv
 ./gruv update --check
 ```
 
-Blood discovers `src/` modules and `tests/` suites from the repository root. `blood test` includes a real `clangd` LSP roundtrip test (handshake, diagnostics, completion, hover, clean shutdown) that automatically skips if `clangd` is not installed.
+Blood discovers `src/` modules and `tests/` suites from the repository root. `blood test` includes real LSP roundtrip tests for `clangd` and Prism (handshake, diagnostics, completion, hover, go-to-definition, clean shutdown) that automatically skip when the corresponding server is not installed.
 
 Gruv requires an interactive terminal (TTY) when launching the editor. Running the editor with stdin or stdout detached from a TTY prints a message to stderr and exits with code `2`; the non-editor CLI commands above do not require a TTY.
 
@@ -261,6 +286,7 @@ Gruv requires an interactive terminal (TTY) when launching the editor. Running t
 | `PageUp` / `PageDown` | Move one page |
 | `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo / redo / redo |
 | `Ctrl+A` | Select all |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste through the real OS clipboard when available (with internal clipboard and OSC 52 fallback); pasted text is sanitized |
 | `Esc` | Close completion / hover / palette first, then collapse selection or clear status message |
 | `Ctrl+S` | Save active buffer |
 | `Ctrl+W` | Close active buffer (press twice to discard unsaved changes; each Trail pill also has a clickable `×`) |
@@ -308,11 +334,11 @@ Open with **`F1`**, **`Ctrl+Shift+P`**, or **`Alt+X`** (or any time via `App` co
 
 | Key / Mouse | Action |
 |---|---|
-| Type characters / `Backspace` | Fuzzy-filter commands by title, group, or shortcut hint |
-| `↑` `↓` / `Ctrl+P` / `Ctrl+N` / mouse wheel | Move selection (list scrolls to keep it visible) |
-| `Enter` | Run highlighted command and close palette |
-| Click a row / click outside | Run clicked command / dismiss palette without running |
-| `Esc` | Dismiss palette |
+| Type characters / `Backspace` | Fuzzy-filter commands by title, group, or shortcut hint (selecting a `Theme: <name>` row previews it live) |
+| `↑` `↓` / `Ctrl+P` / `Ctrl+N` / mouse wheel | Move selection (list scrolls to keep it visible; theme rows preview as selection moves) |
+| `Enter` | Run highlighted command and close palette (commits and saves a previewed theme) |
+| Click a row / click outside | Run clicked command / dismiss palette without running (cancels theme preview and restores the committed theme) |
+| `Esc` | Dismiss palette (cancels theme preview and restores the committed theme) |
 
 Included commands cover IntelliSense completion, hover docs, go to definition, next diagnostic, and LSP restart; sidebar focus/visibility/refresh; Quick Open; Find and Replace; HTML Close Tag; new/save/close file; toggle line comment; duplicate line/selection; undo/redo; select all; indent/outdent; next/previous buffer; and Quit Gruv.
 
@@ -357,8 +383,11 @@ Gruv starts a language server automatically when you open a file whose extension
 | SQL | `.sql`, `.mysql`, `.pgsql`, `.sqlite` | `sqls` |
 | Scala | `.scala`, `.sc` | `metals` |
 | GraphQL | `.graphql`, `.gql` | `graphql-lsp server -m stream` |
+| Prism / PrismX / Facet / Prism manifests | `.prism`, `.pri`, `.prismx`, `.facet`, `Facet`, `prism.json`, `prism-package.json` | `prism lsp --quiet` (one shared server, per-document language ids `prism`, `prismx`, `facet`, `prism-manifest`) |
 
 Servers run headlessly over stdio JSON-RPC with the workspace root set to the sidebar root; Gruv tracks dirty buffers with full-text `didChange` notifications, replies to `workspace/configuration` and `workspace/applyEdit` requests, and shuts children down cleanly on exit. If a server is not installed or exits unexpectedly, editing continues uninterrupted with local IntelliSense (and `LSP: Restart Language Server` retries after installing one).
+
+For Prism files, the server's advertised `semanticTokensProvider` legend is captured dynamically and its semantic tokens are overlaid on Gruv's fallback lexer, so Prism syntax colors track Prism releases without storing a stale keyword list in Gruv. Server position encoding (`utf-8`, `utf-16`, or `utf-32`) is honored when reported.
 
 | Key | Action |
 |---|---|
@@ -376,7 +405,7 @@ Servers run headlessly over stdio JSON-RPC with the workspace root set to the si
 
 - `Ctrl+P`: Quick Open file lens with fuzzy filtering, language icons, and `Enter` to open. (`Ctrl+Space` is now IntelliSense completion.)
 - `Ctrl+F`: incremental find bar; `F3` next match; replace field in the bar; `Ctrl+R` (or `Alt+Enter` / `Ctrl+Enter` on replace field) replaces all matches in one undo step.
-- Thumb layer (editor focus, `Alt` verbs): `Alt+W` grow selection / `Alt+Shift+W` or `Alt+S` shrink selection, `Alt+Y` yank, `Alt+D` cut, `Alt+C` change word/selection, `Alt+P` paste, `Alt+R` rename identifier in buffer, `Alt+Up/Down` move lines up/down.
+- Thumb layer (editor focus, `Alt` verbs): `Alt+W` grow selection / `Alt+Shift+W` or `Alt+S` shrink selection, `Alt+Y` yank (also writes OS clipboard), `Alt+D` cut, `Alt+C` change word/selection, `Alt+P` paste (prefers OS clipboard, sanitized), `Alt+R` rename identifier in buffer, `Alt+Up/Down` move lines up/down.
 
 ### Mouse & paste
 
@@ -385,7 +414,7 @@ Servers run headlessly over stdio JSON-RPC with the workspace root set to the si
 - **Click directory in sidebar:** expands/collapses it.
 - **Click code:** places caret there (`Shift+click` extends selection).
 - **Mouse wheel:** scrolls the sidebar by 3 rows, or the code viewport by 3 rows independently of the caret all the way to the document bounds.
-- **Terminal paste (bracketed paste):** inserts as a single multi-line edit in code focus (ignored while the sidebar filter is focused).
+- **Terminal paste (bracketed paste):** inserts as a single multi-line edit in code focus (ignored while the sidebar filter is focused). `Ctrl+V`/`Alt+P` additionally read the OS clipboard, with bracketed paste and Gruv's internal clipboard + OSC 52 as fallbacks when no native clipboard tool is available.
 
 ## Repository layout
 
@@ -409,6 +438,7 @@ gruv/
 │   ├── tools/
 │   │   └── render_mockups.py      regenerates design/mockups/*.png
 │   ├── custom-theme.example.json
+│   ├── scratch-theme.example.json
 │   └── palette.json               Ember Darkroom color tokens
 ├── scripts/
 │   ├── install.sh
@@ -419,6 +449,7 @@ gruv/
 │   ├── app.blood                  App state and input dispatch
 │   ├── autoclose.blood            auto-closing pairs and tags
 │   ├── buffer.blood               Buffer over ui.doc.Document
+│   ├── clipboard.blood            cross-OS clipboard read/write with fallback
 │   ├── cli.blood                  CLI parsing, help/info/themes output, and release updater
 │   ├── commands.blood             Command Palette
 │   ├── icons.blood                Nerd Font icon mapping
@@ -429,6 +460,7 @@ gruv/
 │   ├── main.blood                 entry point
 │   ├── paint.blood                terminal.Grid painting
 │   ├── palette.blood              Ember Darkroom token mapping
+│   ├── semantic.blood             LSP semantic-token decoding and syntax overlay
 │   ├── selection.blood            selection and comment toggling
 │   ├── session.blood              JSON session persistence for theme/workspace
 │   ├── sidebar.blood              file tree sidebar
@@ -437,11 +469,13 @@ gruv/
 │   ├── app_tests.blood
 │   ├── autoclose_tests.blood
 │   ├── buffer_tests.blood
+│   ├── clipboard_tests.blood
 │   ├── cli_tests.blood
 │   ├── features_tests.blood
 │   ├── icons_tests.blood
 │   ├── langs_tests.blood
 │   ├── paint_tests.blood
+│   ├── semantic_tests.blood
 │   ├── session_tests.blood
 │   ├── sidebar_tests.blood
 │   └── themes_tests.blood
@@ -460,28 +494,32 @@ gruv/
 | `src/main.blood` | Entry point, capability `provide` block, CLI dispatch, editor non-TTY guard, `tui.Runtime` host loop, bracketed paste filter |
 | `src/cli.blood` | CLI argument parser and dispatch helpers: help/version/info/themes, platform asset selection, release URL fallback, SHA-256 sidecar verification, atomic self-update |
 | `src/app.blood` | `App` state, layout constants, open/save/close/quit guards, key & mouse dispatch (Trail Bar only acts on left-button press), paste sanitizer |
-| `src/buffer.blood` | `Buffer` wrapper over `ui.doc.Document`, selection/caret/grapheme motion, line cache, `syntax` checkpoints and custom lexer states |
-| `src/langs.blood` | Registry of 80 built-in languages: extensions/filenames, lexer config, comment delimiters, indent, icon/color, keywords/types/constants |
+| `src/clipboard.blood` | Native OS clipboard read/write for Linux/BSD (`wl-clipboard`, `xclip`, `xsel`), macOS (`pbpaste`/`pbcopy`), and Windows (`powershell`/`pwsh`), with internal/OSC 52 fallback |
+| `src/buffer.blood` | `Buffer` wrapper over `ui.doc.Document`, selection/caret/grapheme motion, line cache, `syntax` checkpoints, custom lexer states, and semantic-token overlay |
+| `src/langs.blood` | Registry of 84 built-in languages: extensions/filenames, lexer config, comment delimiters, indent, icon/color, keywords/types/constants |
 | `src/lex_custom.blood` | Gruv's custom per-line lexer for markup, CSS, Markdown, and languages without a `pkg/syntax` grammar (nested block comments, multiline strings, tags/attributes, selectors) |
 | `src/sidebar.blood` | `Sidebar` file tree, dot-folder filtering, symlink-dir resolution (`stat_follow_os`), filtering (`subseq_score` + top-k), scroll window |
 | `src/icons.blood` | Language/special-file Nerd Font glyph and RGB color mapping, open/closed folder glyphs |
 | `src/selection.blood` | Target-selection helpers for Thumb Layer verbs, language-aware line/block comment toggling |
 | `src/paint.blood` | Direct `terminal.Grid` painting: sidebar, Trail Bar, context air, Spine + scope rail, code + syntax spans, Ribbon |
 | `src/palette.blood` | `Palette` color tokens, default `Palette {}` (Ember Darkroom), and `syntax.Tone` → style mapping |
-| `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading, theme switching helpers |
-| `src/session.blood` | Session JSON schema, config path resolution, save/restore of theme, open buffers, active tab, cursor/view and sidebar state |
+| `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading (base inheritance and from-scratch mode), live palette preview/commit/cancel helpers |
+| `src/session.blood` | Session JSON schema, config path resolution, save/restore of theme, open buffers, active tab, cursor/view and sidebar state (persists committed theme during previews) |
 | `src/autoclose.blood` | Pair/quote auto-closing, type-over, selection wrapping, pair Backspace, smart `Enter`, HTML tag closing & void-tag rules |
 | `src/lsp.blood` | Multi-language server mapping & binary lookup (with fallbacks), local IntelliSense candidates from the language registry, completion filtering/acceptance, hover/diagnostic UI state |
-| `src/lsp_client.blood` | Non-blocking stdio LSP client: JSON-RPC framing, UTF-16 position & URI helpers, lifecycle, `didOpen`/`didChange`, completion/hover/definition responses, diagnostics |
-| `src/commands.blood` | Command Palette catalog, subsequence scoring, open/close, keyboard & execution dispatch |
-| `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` handshake/completion/hover/diagnostics roundtrip, HTML burst Enter |
-| `tests/langs_tests.blood` | Language registry tests: 80-language uniqueness, path detection, custom lexer tones/state, comment markers & block toggling, icons, LSP specs, completion keywords |
-| `tests/themes_tests.blood` | Theme registry uniqueness/default checks, command palette switching + painted palette, custom JSON parsing/aliases, custom file loading/reload |
+| `src/lsp_client.blood` | Non-blocking stdio LSP client: JSON-RPC framing, UTF-16 position & URI helpers, lifecycle, `didOpen`/`didChange`, semantic-token retrieval for Prism, completion/hover/definition responses, diagnostics |
+| `src/semantic.blood` | LSP semantic-token legend mapping (standard, PrismX/Facet, future-name fallbacks), UTF-8/UTF-16/UTF-32 decoding, line lookup, and overlay over fallback syntax spans |
+| `src/commands.blood` | Command Palette catalog, subsequence scoring, open/close, live theme preview sync, keyboard & execution dispatch |
+| `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` and Prism handshake/completion/hover/definition/diagnostics roundtrips, HTML burst Enter |
+| `tests/langs_tests.blood` | Language registry tests: 84-language uniqueness, path detection, Prism family metadata/icons/LSP specs, custom lexer tones/state, comment markers & block toggling, completion keywords |
+| `tests/semantic_tests.blood` | Semantic tone mapping, UTF-8/UTF-16/UTF-32 token decoding, and fallback-preserving overlay tests |
+| `tests/clipboard_tests.blood` | OS clipboard preference/sanitization, missing-tool internal fallback, and copy/OSC 52 fallback tests |
+| `tests/themes_tests.blood` | Theme registry uniqueness/default checks, live palette preview/cancel/commit and painted palette, custom JSON parsing/aliases/from-scratch mode, custom file loading/reload |
 | `tests/session_tests.blood` | Session roundtrip (theme, open files, active tab, cursor/scroll, sidebar state), missing-file skipping, root mismatch theme restore, malformed session handling |
 | `tests/cli_tests.blood` | CLI argument parsing/validation, help/metadata text, platform asset and release URL selection, repository/tag/base URL validation, SHA-256 sidecar parsing |
 | `tests/*_tests.blood` | Headless unit and grid-rendering tests (`blood test`) |
 | `design/brand/logo*.svg` | Original Gruv logo lockups and app mark used in this README |
-| `design/palette.json`, `design/custom-theme.example.json` | Ember Darkroom tokens and a copyable custom theme starting point |
+| `design/palette.json`, `design/custom-theme.example.json`, `design/scratch-theme.example.json` | Ember Darkroom tokens plus copyable base-inheriting and from-scratch custom theme starting points |
 | `docs/DESIGN.md`, `design/mockups/*.png` | Interaction spec, visual identity, roadmap, and rendered layout previews |
 | `scripts/install.*`, `scripts/uninstall.*` | Release download and source-build installers plus uninstallers for Unix and Windows |
 | `.github/workflows/release.yml` | Builds, verifies, smoke-tests, and publishes Linux, macOS, and Windows release assets on pushes to `master` |

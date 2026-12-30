@@ -26,6 +26,12 @@ pub fn file_icon_info(name: str) -> (str, u32) {
             if base == "package.json" || base == "package.lock" {
                 return ("\u{e60b}", 0xEDB55E)
             }
+            if base == "prism.json" || base == "prism-package.json" {
+                return ("\u{e60b}", 0xEDB55E)
+            }
+            if base == "facet" {
+                return ("\u{f085}", 0xF0ABFC)
+            }
         },
         .Err(_) => (),
     }
@@ -53,6 +59,9 @@ pub fn file_icon_info(name: str) -> (str, u32) {
     if ext == "scss" || ext == "sass" { return ("\u{e603}", 0xCEA0E8) }
     if ext == "vue" { return ("\u{e8ac}", 0x9AD089) }
     if ext == "json" || ext == "jsonc" { return ("\u{e60b}", 0xEDB55E) }
+    if ext == "prism" || ext == "pri" { return ("\u{f219}", 0x7DD3FC) }
+    if ext == "prismx" { return ("\u{f1b3}", 0xC4B5FD) }
+    if ext == "facet" { return ("\u{f085}", 0xF0ABFC) }
     if ext == "toml" { return ("\u{e615}", 0xE3B88B) }
     if ext == "yaml" || ext == "yml" { return ("\u{e6a8}", 0xCEA0E8) }
     if ext == "md" || ext == "markdown" { return ("\u{e73e}", 0xEDE3D2) }

@@ -1,0 +1,85 @@
+namespace gruv
+
+priv fn clipboard_exit_ok(e: std.sys.Exit) -> bool {
+    match e {
+        std.sys.Exit.Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+priv fn run_clipboard_read(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stderr = std.sys.Stream.Null
+    let out: std.sys.Output = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return Option<str>.None
+    }
+    if !clipboard_exit_ok(out.status) { return Option<str>.None }
+    Option<str>.Some(out.stdout.clone())
+}
+
+priv fn run_clipboard_write_stdin(program: str, args: [str], text: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return false }
+    let bytes: [u8] = text
+    let wrote = try {
+        std.sys.PipeChild.write_all(mut child, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let closed = try {
+        let out = std.sys.PipeChild.close(move child)?
+        clipboard_exit_ok(out.status)
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    wrote && closed
+}
+
+/// Reads clipboard text from the operating system. Returns None when no supported
+/// system clipboard tool is available or the read fails, letting Gruv fall back to its
+/// in-memory clipboard and terminal paste.
+pub fn read_system_clipboard() -> Option<str> needs { std.sys.Process } {
+    if std.os.target() is .MacOs {
+        return run_clipboard_read("pbpaste", [])
+    }
+    if std.os.target() is .Windows {
+        let script = "[Console]::Out.Write((Get-Clipboard -Raw))"
+        if run_clipboard_read("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script.clone()]) is .Some(t) {
+            return Option<str>.Some(t)
+        }
+        return run_clipboard_read("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", script])
+    }
+    if run_clipboard_read("wl-paste", ["--no-newline"]) is .Some(t) {
+        return Option<str>.Some(t)
+    }
+    if run_clipboard_read("wl-paste", []) is .Some(t) {
+        return Option<str>.Some(t)
+    }
+    if run_clipboard_read("xclip", ["-selection", "clipboard", "-o"]) is .Some(t) {
+        return Option<str>.Some(t)
+    }
+    run_clipboard_read("xsel", ["--clipboard", "--output"])
+}
+
+/// Writes clipboard text through the operating system's clipboard tool. Returns false when
+/// no supported tool is available; Gruv still keeps internal clipboard and OSC52 fallback.
+pub fn write_system_clipboard(text: str) -> bool needs { std.sys.Process } {
+    if std.os.target() is .MacOs {
+        return run_clipboard_write_stdin("pbcopy", [], text)
+    }
+    if std.os.target() is .Windows {
+        let script = "$$t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $$t"
+        if run_clipboard_write_stdin("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script.clone()], text) {
+            return true
+        }
+        return run_clipboard_write_stdin("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", script], text)
+    }
+    if run_clipboard_write_stdin("wl-copy", [], text) { return true }
+    if run_clipboard_write_stdin("xclip", ["-selection", "clipboard", "-i"], text) { return true }
+    run_clipboard_write_stdin("xsel", ["--clipboard", "--input"], text)
+}

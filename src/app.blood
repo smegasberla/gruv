@@ -48,6 +48,10 @@ pub struct App {
     pub theme_id: str = "ember-darkroom"
     pub theme_name: str = "Ember Darkroom"
     pub palette: Palette = Palette {}
+    pub theme_preview_active: bool = false
+    pub theme_preview_prev_id: str = ""
+    pub theme_preview_prev_name: str = ""
+    pub theme_preview_prev_palette: Palette = Palette {}
     pub custom_theme_dirs: Vec<str> = []
     pub session_path: str = ""
     pub sidebar: Sidebar
@@ -346,11 +350,23 @@ pub fn App.request_quit(mut a: App) -> bool {
     false
 }
 
-priv fn push_clipboard(mut a: App, text: str) {
+priv fn push_clipboard(mut a: App, text: str) needs { std.sys.Process } {
     a.clipboard = text.clone()
     let raw: [u8] = text
     let clip_raw = if raw.len() > 4096 { raw[0..4096] } else { raw }
     a.osc52_clipboard = std.enc.base64_str(clip_raw, .Standard)
+    let _ = write_system_clipboard(text)
+}
+
+/// Prefers actual OS clipboard content when available and non-empty, sanitized for editing.
+/// Falls back to Gruv's in-memory clipboard when no system clipboard tool is present or empty.
+priv fn paste_clipboard_text(a: App) -> str needs { std.sys.Process } {
+    if read_system_clipboard() is .Some(raw) && !raw.is_empty() {
+        let raw_bytes: [u8] = raw
+        let clean = clean_paste_bytes(raw_bytes)
+        if !clean.is_empty() { return clean }
+    }
+    a.clipboard.clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -751,7 +767,7 @@ pub fn App.handle_paste_text(mut a: App, raw_text: str) needs { std.sys.Fs } {
 // Key dispatch
 // ---------------------------------------------------------------------------
 
-pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs { std.sys.Fs } {
+pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs { std.sys.Fs, std.sys.Process } {
     if kind == terminal.KEY_RELEASE { return false }
     let alt = (mods & terminal.MOD_ALT) != 0
     let ctrl = (mods & terminal.MOD_CTRL) != 0
@@ -931,10 +947,10 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
             return false
         }
         if matches_letter(code, 'p') && !shift {
-            if !a.clipboard.is_empty() {
+            let clip = paste_clipboard_text(a)
+            if !clip.is_empty() {
                 let endp = a.buffers[i].sel_end()
                 a.buffers[i].set_caret(endp, false)
-                let clip = a.clipboard.clone()
                 a.buffers[i].insert_text(clip)
                 a.ensure_active_visible()
             }
@@ -1020,12 +1036,12 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
             return false
         }
         if matches_letter(code, 'v') {
-            if !a.clipboard.is_empty() {
-                let clip = a.clipboard.clone()
+            let clip = paste_clipboard_text(a)
+            if !clip.is_empty() {
                 a.buffers[i].insert_text(clip)
                 a.ensure_active_visible()
             } else {
-                a.status = "internal clipboard empty (Ctrl+Shift+V terminal paste works)"
+                a.status = "clipboard empty (Ctrl+Shift+V terminal paste works)"
             }
             return false
         }
@@ -1455,11 +1471,13 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
         if kind == terminal.MOUSE_SCROLL_UP {
             if a.cmd_sel > 0 { a.cmd_sel -= 1 }
             cmd_scroll_sel_pub(mut a)
+            sync_command_theme_preview(mut a)
             return
         }
         if kind == terminal.MOUSE_SCROLL_DOWN {
             if a.cmd_sel + 1 < a.cmd_items.len() { a.cmd_sel += 1 }
             cmd_scroll_sel_pub(mut a)
+            sync_command_theme_preview(mut a)
             return
         }
         if kind == terminal.MOUSE_PRESS && button == 0 {
@@ -1472,6 +1490,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
                     return
                 }
             }
+            a.cancel_theme_preview()
             a.cmd_open = false
             return
         }

@@ -73,6 +73,10 @@ pub fn lsp_spec_for_path(path: str) -> LspSpec {
     if lid == "sql" { return LspSpec { key: "sql", language_id: "sql", program: "sqls", args: [], lang_key: "sql" } }
     if lid == "scala" { return LspSpec { key: "scala", language_id: "scala", program: "metals", args: [], lang_key: "scala" } }
     if lid == "graphql" { return LspSpec { key: "graphql", language_id: "graphql", program: "graphql-lsp", args: ["server", "-m", "stream"], lang_key: "graphql" } }
+    if lid == "prism" || lid == "prismx" || lid == "facet" || lid == "prism-manifest" {
+        let server_lang = if lid == "prism" { "prism" } else if lid == "prismx" { "prismx" } else if lid == "facet" { "facet" } else { "prism-manifest" }
+        return LspSpec { key: "prism", language_id: server_lang, program: "prism", args: ["lsp", "--quiet"], lang_key: "prism" }
+    }
     LspSpec { key: "", language_id: "", program: "", args: [], lang_key: lid }
 }
 
@@ -130,6 +134,10 @@ pub fn resolve_lsp_spec(path: str) -> LspSpec needs { std.sys.Env, std.sys.Fs } 
 pub fn keywords_for_lang(lang_key: str) -> Vec<str> {
     let lid = lang_id_from_key(lang_key)
     if lang_def_by_id(lid) is .Some(d) {
+        if d.id == "prism" || d.id == "prismx" || d.id == "facet" || d.id == "prism-manifest" {
+            let empty_out: Vec<str> = []
+            return empty_out
+        }
         let kw_out: Vec<str> = []
         for w in d.kw.split(" ") { if w.len() > 0 { kw_out.push(w.clone()) } }
         for w in d.types.split(" ") { if w.len() > 0 { kw_out.push(w.clone()) } }

@@ -13,7 +13,7 @@ priv fn new_scratch_feature(mut a: App) {
 }
 
 test "command palette opens via F1 Ctrl+Shift+P Alt+X filters and runs commands" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
         let app = App.new("/tmp")
         new_scratch_feature(mut app)
 
@@ -51,7 +51,7 @@ test "command palette opens via F1 Ctrl+Shift+P Alt+X filters and runs commands"
 }
 
 test "command palette mouse click executes scrolled row and outside click closes" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
         let app = App.new("/tmp")
         app.cols = 120
         app.rows = 36
@@ -109,7 +109,7 @@ test "lsp spec mapping covers languages and uri/position helpers roundtrip" {
 }
 
 test "local IntelliSense completion works for every language and accepts with Enter" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
         let app = App.new("/tmp")
         app.cols = 120
         app.rows = 40
@@ -228,8 +228,124 @@ test "real clangd LSP handshake didOpen diagnostics completion and hover" {
     }
 }
 
+test "real Prism LSP supplies live semantic tokens to the Prism fallback highlighter" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if find_lsp_binary("prism").is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("gruv-prism")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let root = tmp.path()
+        let src = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n\nfn main() -> int {\n    let x = 42\n    // note\n    return add(1, x)\n}\n"
+        let ppath = std.path.join(root, "main.prism")
+        std.sys.Fs.write(ppath, std.bytes.of_str(src))?
+
+        let app = App.new(root)
+        assert app.open_path(ppath)
+        app.cols = 140
+        app.rows = 40
+        let lsp = LspClient.new()
+
+        let t0 = std.perf.now_ns()
+        while std.perf.now_ns() - t0 < 8000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if !app.buffers.is_empty() && app.buffers[0].sem_tokens.len() > 0 { break }
+        }
+        assert app.lsp_status.contains("ready")
+        assert app.buffers[0].sem_tokens.len() > 0
+        let has_keyword = false
+        let has_number = false
+        let has_comment = false
+        for tok in app.buffers[0].sem_tokens {
+            if tok.tone == syntax.Tone.Keyword { has_keyword = true }
+            if tok.tone == syntax.Tone.Number { has_number = true }
+            if tok.tone == syntax.Tone.Comment { has_comment = true }
+        }
+        assert has_keyword
+        assert has_number
+        assert has_comment
+
+        // The fallback lexer alone has no Prism keywords; the overlay supplies "fn".
+        let line0 = "fn add(a: int, b: int) -> int {"
+        let spans: Vec<syntax.Span> = []
+        app.buffers[0].lex_line_spans(0, line0, mut spans)
+        let fn_keyword = false
+        for sp in spans {
+            if sp.start == 0 && sp.end == 2 && sp.tone == syntax.Tone.Keyword { fn_keyword = true }
+        }
+        assert fn_keyword
+
+        // Prism's LSP also drives IntelliSense, hover, and go-to-definition.
+        let text = app.buffers[0].doc.to_str()
+        let call = (text.find("return add") ?? 0) + 7
+        app.buffers[0].set_caret(call + 1, false)
+        let _ = app.handle_key(32, terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert app.comp_explicit_now
+        let tc = std.perf.now_ns()
+        while std.perf.now_ns() - tc < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            let found_add = false
+            for it in app.comp_items {
+                if it.label == "add" && it.detail == "function" { found_add = true }
+            }
+            if app.comp_open && found_add { break }
+        }
+        assert app.comp_open
+        let found_add = false
+        for it in app.comp_items {
+            if it.label == "add" && it.detail == "function" { found_add = true }
+        }
+        assert found_add
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert !app.comp_open
+
+        app.buffers[0].set_caret(call + 1, false)
+        app.request_hover()
+        let th = std.perf.now_ns()
+        while std.perf.now_ns() - th < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.hover_open { break }
+        }
+        assert app.hover_open
+        assert app.hover_text.contains("add")
+
+        app.buffers[0].set_caret(call + 1, false)
+        app.request_definition()
+        assert app.lsp_def_now
+        let td = std.perf.now_ns()
+        while std.perf.now_ns() - td < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.buffers[0].caret == 3 { break }
+        }
+        assert app.buffers[0].caret == 3
+
+        // Editing to contain an undefined symbol publishes Prism diagnostics.
+        app.buffers[0].set_caret(app.buffers[0].doc.len(), false)
+        app.buffers[0].insert_text("\nfn broken() -> int {\n    return missing_symbol_zzz\n}\n")
+        let tdg = std.perf.now_ns()
+        while std.perf.now_ns() - tdg < 8000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.diagnostics.get_view(ppath) is .Some(dl) {
+                if dl.len() > 0 { break }
+            }
+        }
+        let has_prism_diag = false
+        if app.diagnostics.get_view(ppath) is .Some(dl) {
+            for d in dl {
+                if d.message.contains("missing_symbol_zzz") { has_prism_diag = true }
+            }
+        }
+        assert has_prism_diag
+
+        LspClient.shutdown(move lsp)
+    }
+}
+
 test "typing HTML tag burst leaves no auto popup and Enter expands tag cleanly" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
         let app = App.new("/tmp")
         let b = Buffer.new("/tmp/t.html", "")
         app.buffers = [b]
@@ -254,7 +370,7 @@ test "smart Enter inside indented tag uses existing indent without multiplying" 
 }
 
 test "semicolon is never remapped to colon when Kitty protocol is active" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
         let app = App.new("/tmp")
         let b = Buffer.new("/tmp/semi.c", "")
         app.buffers = [b]
@@ -286,7 +402,7 @@ test "semicolon is never remapped to colon when Kitty protocol is active" {
 }
 
 test "Ctrl+N from code focus prompts for real file name and never creates untitled blood" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-cnn")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path()

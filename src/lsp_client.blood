@@ -13,6 +13,13 @@ priv struct SessionMeta {
     pending_comp: u64 = 0
     pending_hover: u64 = 0
     pending_def: u64 = 0
+    pending_sem: u64 = 0
+    pending_sem_path: str = ""
+    pending_sem_hash: u64 = 0
+    sem_supported: bool = false
+    sem_legend: Vec<str> = []
+    sem_encoding: str = "utf-16"
+    sem_last_hash: Map<str, u64> = Map.new()
 }
 
 pub linear struct LspClient {
@@ -390,6 +397,25 @@ fn sync_session_docs(mut l: LspClient, idx: u64, a: App) {
     }
 }
 
+fn maybe_request_semantic_tokens(mut l: LspClient, idx: u64, a: App) {
+    if !l.metas[idx].initialized || !l.metas[idx].sem_supported || l.metas[idx].sem_legend.is_empty() { return }
+    if l.metas[idx].pending_sem != 0 { return }
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let b = a.buffers[a.active]
+    let sp = lsp_spec_for_path(b.path)
+    if sp.key != l.metas[idx].key { return }
+    let txt = b.doc.to_str()
+    let h = text_hash_mod(txt)
+    let last = l.metas[idx].sem_last_hash.get(b.path.clone()) ?? 0u64
+    if last == h && b.sem_rev == b.doc.rev() { return }
+    let uri = json_quote(uri_for_path(b.path))
+    let params = "{\"textDocument\":{\"uri\":${uri}}}"
+    let id = send_req(mut l, idx, "textDocument/semanticTokens/full", params)
+    l.metas[idx].pending_sem = id
+    l.metas[idx].pending_sem_path = b.path.clone()
+    l.metas[idx].pending_sem_hash = h
+}
+
 fn config_defaults_result(params: std.json.Cursor) -> str fails { std.json.Bad } {
     let io = params.get_field("items")?
     if io is .Some(ic) {
@@ -408,6 +434,19 @@ fn config_defaults_result(params: std.json.Cursor) -> str fails { std.json.Bad }
         return out
     }
     "[]"
+}
+
+priv fn position_encoding_from_field(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let f = c.get_field(key)?
+    if f is .Some(pc) {
+        if pc.kind()? == std.json.Kind.Str {
+            let low = ascii_lower_copy(pc.as_str()?.trim())
+            if low == "utf-8" || low == "utf8" { return "utf-8" }
+            if low == "utf-32" || low == "utf32" { return "utf-32" }
+            if low == "utf-16" || low == "utf16" { return "utf-16" }
+        }
+    }
+    ""
 }
 
 fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
@@ -470,11 +509,55 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         if l.metas[idx].pending_comp == id { l.metas[idx].pending_comp = 0 }
         if l.metas[idx].pending_hover == id { l.metas[idx].pending_hover = 0 }
         if l.metas[idx].pending_def == id { l.metas[idx].pending_def = 0 }
+        if l.metas[idx].pending_sem == id {
+            let sp = l.metas[idx].pending_sem_path.clone()
+            let sh = l.metas[idx].pending_sem_hash
+            l.metas[idx].pending_sem = 0
+            if !sp.is_empty() { l.metas[idx].sem_last_hash.insert(sp, sh) }
+        }
         return false
     }
 
     if !l.metas[idx].initialized && id == l.metas[idx].init_id {
         l.metas[idx].initialized = true
+        let ro_init = c.get_field("result")?
+        if ro_init is .Some(res) {
+            let top_enc = position_encoding_from_field(res, "positionEncoding")?
+            if !top_enc.is_empty() { l.metas[idx].sem_encoding = top_enc }
+            let caps = res.get_field("capabilities")?
+            if caps is .Some(cap) {
+                let cap_enc = position_encoding_from_field(cap, "positionEncoding")?
+                if !cap_enc.is_empty() { l.metas[idx].sem_encoding = cap_enc }
+                let stp = cap.get_field("semanticTokensProvider")?
+                if stp is .Some(sp) {
+                    if sp.get_field("full")? is .Some(fc) {
+                        let is_bool = fc.kind()? == std.json.Kind.Bool
+                        if !is_bool || fc.as_bool()? { l.metas[idx].sem_supported = true }
+                    }
+                    let leg = sp.get_field("legend")?
+                    if leg is .Some(lc) {
+                        let tt = lc.get_field("tokenTypes")?
+                        if tt is .Some(tc) {
+                            let it = tc
+                            loop {
+                                let .Some(el) = it.next_elem()? else { break }
+                                if el.kind()? == std.json.Kind.Str {
+                                    let nm = el.as_str()?
+                                    if !nm.is_empty() { l.metas[idx].sem_legend.push(nm.clone()) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Semantic-token overlays are opted in for Prism, whose legend is the live language
+        // vocabulary. Other servers keep Gruv's established local syntax highlighting.
+        if l.metas[idx].key != "prism" {
+            l.metas[idx].sem_supported = false
+            l.metas[idx].sem_legend.clear()
+        }
+        if l.metas[idx].sem_legend.is_empty() { l.metas[idx].sem_supported = false }
         send_note(mut l, idx, "initialized", "{}")
         a.lsp_status = "lsp: ${l.metas[idx].key} ready"
         sync_session_docs(mut l, idx, a)
@@ -557,6 +640,46 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         a.status = "definition not found"
         return true
     }
+
+    if id == l.metas[idx].pending_sem && id != 0 {
+        l.metas[idx].pending_sem = 0
+        let req_path = l.metas[idx].pending_sem_path.clone()
+        let req_hash = l.metas[idx].pending_sem_hash
+        let ro_sem = c.get_field("result")?
+        if ro_sem is .Some(res) {
+            if res.kind()? == std.json.Kind.Object {
+                let dc = res.field("data")?
+                if dc.kind()? == std.json.Kind.Array {
+                    let data: Vec<u64> = []
+                    let it = dc
+                    loop {
+                        let .Some(el) = it.next_elem()? else { break }
+                        data.push(el.as_u64()?)
+                    }
+                    let legend: Vec<str> = []
+                    for nm in l.metas[idx].sem_legend { legend.push(nm.clone()) }
+                    let sem_enc = l.metas[idx].sem_encoding.clone()
+                    let mut_matched = false
+                    for bi in 0..a.buffers.len() {
+                        if a.buffers[bi].path == req_path {
+                            let txt = a.buffers[bi].doc.to_str()
+                            if text_hash_mod(txt) == req_hash {
+                                let toks = decode_semantic_tokens(txt, legend, data, sem_enc)
+                                a.buffers[bi].sem_tokens = move toks
+                                a.buffers[bi].sem_rev = a.buffers[bi].doc.rev()
+                                l.metas[idx].sem_last_hash.insert(req_path.clone(), req_hash)
+                                mut_matched = true
+                            }
+                            break
+                        }
+                    }
+                    if mut_matched { return true }
+                }
+            }
+        }
+        l.metas[idx].sem_last_hash.insert(req_path, req_hash)
+        return false
+    }
     false
 }
 
@@ -598,6 +721,13 @@ fn spawn_session_for(mut l: LspClient, root: str, spec: LspSpec) -> bool needs {
         pending_comp: 0,
         pending_hover: 0,
         pending_def: 0,
+        pending_sem: 0,
+        pending_sem_path: "",
+        pending_sem_hash: 0,
+        sem_supported: false,
+        sem_legend: [],
+        sem_encoding: "utf-16",
+        sem_last_hash: Map.new(),
     }
     l.metas.push(move meta)
     l.children.push(move child)
@@ -616,6 +746,10 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
 
     if a.lsp_restart_req {
         a.lsp_restart_req = false
+        for bi in 0..a.buffers.len() {
+            a.buffers[bi].sem_tokens.clear()
+            a.buffers[bi].sem_rev = std.u64.MAX
+        }
         lsp_stop_all_children(mut l)
         l.dead_keys = Map.new()
         a.lsp_status = "lsp: restarting server"
@@ -633,6 +767,13 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
             l.dead_keys.insert(key.clone(), true)
             let key2 = key.clone()
             if a.lsp_status.contains(key2) { a.lsp_status = "lsp: ${key2} exited (fallback: local IntelliSense)" }
+            let key3 = key.clone()
+            for bi in 0..a.buffers.len() {
+                if lsp_spec_for_path(a.buffers[bi].path).key == key3 {
+                    a.buffers[bi].sem_tokens.clear()
+                    a.buffers[bi].sem_rev = std.u64.MAX
+                }
+            }
             match l.children.try_remove(i) {
                 .Some(c) => std.sys.IoChild.abort(move c),
                 .None => (),
@@ -699,6 +840,7 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
     if sidx >= 0 { sync_session_docs(mut l, sidx.to_u64(), a) }
     let su = if sidx >= 0 { sidx.to_u64() } else { 0u64 }
     let sess_ready = sidx >= 0 && l.metas[su].initialized
+    if sidx >= 0 { maybe_request_semantic_tokens(mut l, su, a) }
 
     // Completion triggers (manual Ctrl+Space / palette or auto typing).
     let comp_man = a.comp_explicit_now

@@ -88,7 +88,7 @@ There is no sixth level. `Esc` never changes what letter keys do.
 | `Ctrl+Left` / `Ctrl+Right` | Word left / right (`Ctrl+Shift` extends) |
 | `Backspace` / `Delete` | Delete backward / forward (when multiple carets exist: at every caret; smart empty-line join) |
 | `Ctrl+z` / `Ctrl+Shift+z` (and `Ctrl+y`) | Undo / redo one transaction group |
-| `Ctrl+c` / `Ctrl+x` / `Ctrl+v` | System clipboard via OSC 52 (with `pkg/tui` clipboard path / terminal support); selection or current line |
+| `Ctrl+c` / `Ctrl+x` / `Ctrl+v` | System clipboard: native OS clipboard first (Wayland/X11/macOS/Windows tools), with Gruv's internal clipboard + OSC 52 and bracketed paste fallback; selection or current line |
 | `Ctrl+s` | Save active file |
 
 ### Thumb Layer (`Alt` physically held, tap letter keys in rhythm)
@@ -102,7 +102,7 @@ Navigation selects; verbs act on selection (or innermost unit under caret if not
 | `Alt+j` / `Alt+k` | `'j'` / `'k'`, `MOD_ALT` | Select **next / previous statement** (skips blank lines and lone braces) |
 | `Alt+c` | `'c'`, `MOD_ALT` | **Change** target: remove it and leave the caret right where it was. Release `Alt`, type. (Replaces `ciw`, `ci"`, `ci(`, `cit`, `ci{` all at once) |
 | `Alt+d` | `'d'`, `MOD_ALT` | **Delete** target (smart whitespace cleanup if whole lines are covered) |
-| `Alt+y` / `Alt+p` | `'y'` / `'p'`, `MOD_ALT` | **Yank** / **paste** target via Gruv's internal yank ring (leaves system clipboard untouched) |
+| `Alt+y` / `Alt+p` | `'y'` / `'p'`, `MOD_ALT` | **Yank** / **paste** target; yank copies to the OS clipboard (with internal yank ring + OSC 52 fallback), paste prefers the sanitized OS clipboard and falls back to the internal ring |
 | `Alt+o` | `'o'`, `MOD_ALT` | **Wrap** target in a pair: tiny anchored chooser (`(` pre-selected on Enter, `[` `{` `<` `"` `'` `` ` `` one key away) |
 | `Alt+n` / `Alt+N` | `'n'`, `MOD_ALT` (+ `MOD_SHIFT`) | **Add next occurrence** of selection/symbol as an extra caret (`Alt+N` skips this match and adds the following one) |
 | `Alt+a` | `'a'`, `MOD_ALT` | Add **all occurrences in enclosing scope** as carets |

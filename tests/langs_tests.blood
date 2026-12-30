@@ -1,8 +1,8 @@
 namespace gruv
 
-test "language registry has 80 unique built-in languages" {
+test "language registry has 84 unique built-in languages" {
     let defs = all_lang_defs()
-    assert defs.len() == 80
+    assert defs.len() == 84
     let seen: Vec<str> = []
     for d in defs {
         assert !seen.contains(d.id)
@@ -212,4 +212,105 @@ test "completion keywords include language-specific vocabulary for new languages
     assert rb_kw.contains("def")
     let clj_kw = keywords_for_lang("clojure")
     assert clj_kw.contains("defn")
+}
+
+test "Prism family maps extensions, manifests, icons, and one shared LSP server" {
+    assert lang_id_for_path("/proj/main.prism") == "prism"
+    assert lang_id_for_path("/proj/main.pri") == "prism"
+    assert lang_id_for_path("/proj/ui.prismx") == "prismx"
+    assert lang_id_for_path("/proj/build.facet") == "facet"
+    assert lang_id_for_path("/proj/Facet") == "facet"
+    assert lang_id_for_path("/proj/prism.json") == "prism-manifest"
+    assert lang_id_for_path("/proj/prism-package.json") == "prism-manifest"
+    assert lang_id_for_path("prism") == "prism"
+    assert lang_id_for_path("pri") == "prism"
+    assert lang_id_for_path("prismx") == "prismx"
+    assert lang_id_for_path("facet") == "facet"
+
+    let prism_icon = file_icon_info("main.prism").0
+    let pri_icon = file_icon_info("main.pri").0
+    let prismx_icon = file_icon_info("Main.prismx").0
+    let facet_icon = file_icon_info("build.facet").0
+    let facet_bare_icon = file_icon_info("Facet").0
+    let manifest_icon = file_icon_info("prism.json").0
+    let package_icon = file_icon_info("prism-package.json").0
+    assert prism_icon.len() > 0 && std.text.str_width(prism_icon) == 1
+    assert prism_icon == pri_icon
+    assert prismx_icon.len() > 0 && prismx_icon != prism_icon
+    assert facet_icon.len() > 0 && facet_icon != prism_icon && facet_icon != prismx_icon
+    assert facet_bare_icon == facet_icon
+    assert manifest_icon.len() > 0 && manifest_icon != prism_icon && manifest_icon != facet_icon
+    assert package_icon == manifest_icon
+    assert file_icon_info("main.prism").1 != file_icon_info("Main.prismx").1
+
+    let p_prism = lsp_spec_for_path("/proj/main.prism")
+    let p_pri = lsp_spec_for_path("/proj/main.pri")
+    let p_prismx = lsp_spec_for_path("/proj/ui.prismx")
+    let p_facet = lsp_spec_for_path("/proj/build.facet")
+    let p_manifest = lsp_spec_for_path("/proj/prism-package.json")
+    assert p_prism.key == "prism" && p_pri.key == "prism"
+    assert p_prismx.key == "prism" && p_facet.key == "prism" && p_manifest.key == "prism"
+    assert p_prism.program == "prism" && p_prism.args.contains("lsp") && p_prism.args.contains("--quiet")
+    assert p_prism.language_id == "prism" && p_pri.language_id == "prism"
+    assert p_prismx.language_id == "prismx"
+    assert p_facet.language_id == "facet"
+    assert p_manifest.language_id == "prism-manifest"
+    assert p_prism.lang_key == "prism"
+
+    // Prism vocabulary comes from the live LSP legend, not stale built-in word lists.
+    assert keywords_for_lang("prism").len() == 0
+    assert keywords_for_lang("prismx").len() == 0
+    assert keywords_for_lang("facet").len() == 0
+    assert keywords_for_lang("prism-manifest").len() == 0
+}
+
+test "Prism and Facet fallback lexers keep comments strings and numbers readable" {
+    let b = Buffer.new("/tmp/main.prism", "// note\nfn main() { let n = 42; let s = \"ok\" }\n/* first\nstill */\n")
+    assert b.lang_id == "prism"
+    assert b.lx_cfg.custom
+    assert b.lx_cfg.line_cmt == "//" && b.lx_cfg.block_open == "/*" && b.lx_cfg.block_close == "*/"
+    b.ensure_checkpoints(b.line_count())
+    let spans: Vec<syntax.Span> = []
+    b.lex_line_spans(0, "// note", mut spans)
+    assert spans.len() >= 1 && spans[0].tone == syntax.Tone.Comment
+    spans.clear()
+    b.lex_line_spans(1, "fn main() { let n = 42; let s = \"ok\" }", mut spans)
+    let has_string = false
+    let has_number = false
+    let has_keyword = false
+    for sp in spans {
+        if sp.tone == syntax.Tone.StringLit { has_string = true }
+        if sp.tone == syntax.Tone.Number { has_number = true }
+        if sp.tone == syntax.Tone.Keyword { has_keyword = true }
+    }
+    assert has_string
+    assert has_number
+    assert !has_keyword
+    spans.clear()
+    b.lex_line_spans(2, "/* first", mut spans)
+    assert spans.len() >= 1 && spans[0].tone == syntax.Tone.Comment
+    spans.clear()
+    b.lex_line_spans(3, "still */", mut spans)
+    assert spans.len() == 1 && spans[0].tone == syntax.Tone.Comment
+
+    let f = Buffer.new("/tmp/build.facet", "# task build\nprism build src // note\n")
+    assert f.lang_id == "facet"
+    f.ensure_checkpoints(f.line_count())
+    spans.clear()
+    f.lex_line_spans(0, "# task build", mut spans)
+    assert spans.len() == 1 && spans[0].tone == syntax.Tone.Comment
+    spans.clear()
+    f.lex_line_spans(1, "prism build src // note", mut spans)
+    let has_facet_slash = false
+    for sp in spans {
+        if sp.tone == syntax.Tone.Comment && sp.start == 16 { has_facet_slash = true }
+    }
+    assert has_facet_slash
+
+    let m = Buffer.new("/tmp/prism.json", "// note\n{\"name\": \"demo\"}\n")
+    assert m.lang_id == "prism-manifest"
+    m.ensure_checkpoints(m.line_count())
+    spans.clear()
+    m.lex_line_spans(0, "// note", mut spans)
+    assert spans.len() >= 1 && spans[0].tone == syntax.Tone.Comment
 }

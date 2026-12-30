@@ -140,6 +140,13 @@ pub fn all_lang_defs() -> Vec<LangDef> {
     ld("latex", "tex ltx sty cls bib", "", 4u64, "", "code", "%", 0x7CC5BEu32, "", "", 0, "\u{e69b}", ("", "", "")),
     ld("typst", "typ", "", 4u64, "", "code", "//", 0x7CC5BEu32, "/*", "*/", 1, "\u{f15b}", ("let set show if else for in while not and or import include return context fn auto inherit let show", "str content int float ratio length angle rel boolean array dictionary color", "true false none auto")),
     ld("bazel", "bzl star bazel", "build workspace", 4u64, "", "code", "#", 0x9AD089u32, "", "", 0, "\u{f085}", ("load package exports_files glob filegroup py_library py_binary py_test cc_library cc_binary cc_test go_library go_binary java_library java_binary deps srcs hdrs visibility name labels visibility", "", "")),
+    // Prism-family highlighting is intentionally vocabulary-free here: Prism's own LSP
+    // semantic tokens supply keywords/types as the language evolves, while this fallback
+    // keeps comments, strings, numbers, and structure readable without a Gruv update.
+    ld("prism", "prism pri", "", 4u64, "", "code", "//", 0x7DD3FCu32, "/*", "*/", 3, "\u{f219}", ("", "", "true false")),
+    ld("prismx", "prismx", "", 4u64, "", "code", "//", 0xC4B5FDu32, "/*", "*/", 3, "\u{f1b3}", ("", "", "true false")),
+    ld("facet", "facet", "facet", 4u64, "", "code", "#", 0xF0ABFCu32, "/*", "*/", 3, "\u{f085}", ("", "", "true false")),
+    ld("prism-manifest", "", "prism.json prism-package.json", 4u64, "", "code", "//", 0xEDB55Eu32, "", "", 0, "\u{e60b}", ("", "", "true false null")),
     ]
 }
 
@@ -207,7 +214,7 @@ pub fn lang_id_for_path(path: str) -> str {
     let clean = if path.starts_with(".") { path[1..path.len()].clone() } else { path.clone() }
     let lower = ascii_lower_copy(clean)
     if !lower.contains("/") && !lower.contains(".") && lower.len() > 0 {
-        if list_has_token("blood py rs ts tsx js jsx c h cpp cc cxx m mm swift kt kts sh bash zsh json jsonc yaml yml toml sql diff patch html htm xml css scss sass md lua rb go zig java hs ex exs nix cs fs dart php pl r jl nim odin cr v pas asm tf nix proto graphql tex typ clj lisp scm erl sol vue svelte astro ini", lower) {
+        if list_has_token("blood py rs ts tsx js jsx c h cpp cc cxx m mm swift kt kts sh bash zsh json jsonc yaml yml toml sql diff patch html htm xml css scss sass md lua rb go zig java hs ex exs nix cs fs dart php pl r jl nim odin cr v pas asm tf nix proto graphql tex typ clj lisp scm erl sol vue svelte astro ini prism pri prismx facet", lower) {
             let by_ext = match_lang_ext_or_file(lower, "", false)
             if by_ext.len() > 0 { return by_ext }
         }

@@ -13,7 +13,7 @@ priv fn new_scratch_icon(mut a: App) {
 }
 
 test "backspace and delete keys remove characters and words through App.handle_key" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let app = App.new(".")
         new_scratch_icon(mut app)
         app.buffers[0].insert_text("hello world\nsecond line\n")
@@ -60,7 +60,7 @@ test "backspace deletes full UTF-8 graphemes" {
 }
 
 test "sidebar shows dot-folders, symlinks to dirs, and icons render in sidebar and Trail" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-icons")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path()
@@ -137,7 +137,7 @@ test "sidebar shows dot-folders, symlinks to dirs, and icons render in sidebar a
 }
 
 test "sidebar delete handles files, protects non-empty folders, and deletes empty folders on double press" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let td = std.r#test.TempDir.with_prefix("gruv-sbdel")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path()
@@ -183,7 +183,7 @@ test "sidebar delete handles files, protects non-empty folders, and deletes empt
 
 
 test "symbol input never inserts private-use glyphs and resolves shifted keys" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let app = App.new(".")
         new_scratch_icon(mut app)
 

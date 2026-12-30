@@ -51,6 +51,55 @@ pub struct Palette {
 
 pub fn pal() -> Palette { Palette {} }
 
+/// Neutral grayscale starting point for custom themes with `base: "none"` or
+/// `from_scratch: true`, so omitted colors never silently inherit Ember Darkroom.
+pub fn blank_palette() -> Palette {
+    Palette {
+        bg: terminal.hex_color(0x0B0B0C),
+        sidebar_bg: terminal.hex_color(0x080809),
+        trail_bg: terminal.hex_color(0x0B0B0C),
+        ribbon_bg: terminal.hex_color(0x101011),
+        header_bg: terminal.hex_color(0x161618),
+        cursor_line_bg: terminal.hex_color(0x121214),
+        selection_bg: terminal.hex_color(0x2A2A2E),
+        find_match_bg: terminal.hex_color(0x414146),
+        lens_bg: terminal.hex_color(0x111113),
+        hover_bg: terminal.hex_color(0x1B1B1E),
+        active_pill_bg: terminal.hex_color(0x1F1F23),
+        sidebar_active_bg: terminal.hex_color(0x1A1A1D),
+        sidebar_sel_bg: terminal.hex_color(0x252529),
+        border: terminal.hex_color(0x2A2A2F),
+        border_bright: terminal.hex_color(0x48484F),
+        scope_rail: terminal.hex_color(0x55555C),
+        scope_rail_hot: terminal.hex_color(0xC8C8D0),
+        fg: terminal.hex_color(0xF0F0F2),
+        fg_muted: terminal.hex_color(0xB8B8BE),
+        fg_dim: terminal.hex_color(0x909096),
+        fg_faint: terminal.hex_color(0x6C6C72),
+        line_no: terminal.hex_color(0x6C6C72),
+        line_no_active: terminal.hex_color(0xE0E0E4),
+        accent: terminal.hex_color(0xFFFFFF),
+        accent_soft: terminal.hex_color(0xD6D6DA),
+        accent_fg: terminal.hex_color(0x0B0B0C),
+        brass: terminal.hex_color(0xD8D8DC),
+        sage: terminal.hex_color(0xC2C2C6),
+        warning: terminal.hex_color(0xF2C14E),
+        danger: terminal.hex_color(0xF26D6D),
+        syn_keyword: terminal.hex_color(0xF0F0F2),
+        syn_control: terminal.hex_color(0xFFFFFF),
+        syn_function: terminal.hex_color(0xDCDCE2),
+        syn_type: terminal.hex_color(0xC8D4E0),
+        syn_string: terminal.hex_color(0xB8D8B8),
+        syn_number: terminal.hex_color(0xD8C0E8),
+        syn_const: terminal.hex_color(0xD8C0E8),
+        syn_prop: terminal.hex_color(0xC8C8CE),
+        syn_comment: terminal.hex_color(0x7E7E84),
+        syn_op: terminal.hex_color(0xC0C0C6),
+        syn_punct: terminal.hex_color(0xA8A8AE),
+        syn_plain: terminal.hex_color(0xF0F0F2),
+    }
+}
+
 pub fn sty(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
     terminal.Style { fg: fg, bg: bg, attr: terminal.ATTR_NONE }
 }

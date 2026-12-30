@@ -1,0 +1,139 @@
+namespace gruv
+
+priv fn span_tone_at(spans: [syntax.Span], pos: u64) -> syntax.Tone {
+    for sp in spans {
+        if pos >= sp.start && pos < sp.end { return sp.tone }
+    }
+    syntax.Tone.Plain
+}
+
+test "semantic tone mapping tracks standard, PrismX, Facet, and future token names" {
+    assert semantic_tone_for_type("keyword") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("string") == syntax.Tone.StringLit
+    assert semantic_tone_for_type("number") == syntax.Tone.Number
+    assert semantic_tone_for_type("comment") == syntax.Tone.Comment
+    assert semantic_tone_for_type("type") == syntax.Tone.Type
+    assert semantic_tone_for_type("function") == syntax.Tone.Function
+    assert semantic_tone_for_type("variable") == syntax.Tone.Variable
+    assert semantic_tone_for_type("parameter") == syntax.Tone.Parameter
+    assert semantic_tone_for_type("property") == syntax.Tone.Property
+    assert semantic_tone_for_type("enumMember") == syntax.Tone.Constant
+    assert semantic_tone_for_type("operator") == syntax.Tone.Operator
+
+    assert semantic_tone_for_type("prismxComponent") == syntax.Tone.Type
+    assert semantic_tone_for_type("prismxProperty") == syntax.Tone.Property
+    assert semantic_tone_for_type("prismxEvent") == syntax.Tone.Function
+    assert semantic_tone_for_type("prismxSignal") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("prismxSurface") == syntax.Tone.Type
+    assert semantic_tone_for_type("prismxWidget") == syntax.Tone.Type
+    assert semantic_tone_for_type("prismxAnimation") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("facetTask") == syntax.Tone.Function
+    assert semantic_tone_for_type("facetFlag") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("facetEnv") == syntax.Tone.Variable
+    assert semantic_tone_for_type("facetShell") == syntax.Tone.StringLit
+    assert semantic_tone_for_type("facetPrismCmd") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("facetKeyword") == syntax.Tone.Keyword
+
+    // Future Prism releases can add token names: shape-based fallback stays useful.
+    assert semantic_tone_for_type("prismxFutureWidget") == syntax.Tone.Type
+    assert semantic_tone_for_type("facetFutureThing") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("futureEnumMember") == syntax.Tone.Constant
+    assert semantic_tone_for_type("futureCommentThing") == syntax.Tone.Comment
+    assert semantic_tone_for_type("futureOperatorThing") == syntax.Tone.Operator
+    assert semantic_tone_for_type("futureStringThing") == syntax.Tone.StringLit
+    assert semantic_tone_for_type("futureNumberThing") == syntax.Tone.Number
+    assert semantic_tone_for_type("futurePropThing") == syntax.Tone.Property
+    assert semantic_tone_for_type("futureParamThing") == syntax.Tone.Parameter
+    assert semantic_tone_for_type("futureEventThing") == syntax.Tone.Function
+    assert semantic_tone_for_type("futureKeywordThing") == syntax.Tone.Keyword
+    assert semantic_tone_for_type("futureVariableThing") == syntax.Tone.Variable
+    assert semantic_tone_for_type("futureConstThing") == syntax.Tone.Constant
+    assert semantic_tone_for_type("unknownGizmo") == syntax.Tone.Plain
+}
+
+test "semantic token decoder resolves server legend deltas and UTF-8/UTF-16/UTF-32 columns" {
+    let text = "fn main() {\n  let value = futureNumberToken\n}\n"
+    let legend: [str] = ["keyword", "string", "comment", "number", "type", "futureNumberToken"]
+    let data: [u64] = [
+        0, 0, 2, 0, 0,
+        0, 3, 4, 5, 0,
+        1, 2, 3, 2, 0,
+    ]
+    let toks = decode_semantic_tokens(text, legend, data, "utf-16")
+    assert toks.len() == 3
+    assert toks[0].line == 0 && toks[0].start == 0 && toks[0].end == 2 && toks[0].tone == syntax.Tone.Keyword
+    assert toks[1].line == 0 && toks[1].start == 3 && toks[1].end == 7 && toks[1].tone == syntax.Tone.Number
+    assert toks[2].line == 1 && toks[2].start == 2 && toks[2].end == 5 && toks[2].tone == syntax.Tone.Comment
+
+    // Non-ASCII line: é is 2 UTF-8 bytes / 1 UTF-16 unit, 🙂 is 4 bytes / 2 units.
+    let uni = "é🙂x"
+    let ulegend: [str] = ["string"]
+    let utf16: [u64] = [
+        0, 0, 1, 0, 0,
+        0, 1, 2, 0, 0,
+        0, 2, 1, 0, 0,
+    ]
+    let t16 = decode_semantic_tokens(uni, ulegend, utf16, "utf-16")
+    assert t16.len() == 3
+    assert t16[0].start == 0 && t16[0].end == 2
+    assert t16[1].start == 2 && t16[1].end == 6
+    assert t16[2].start == 6 && t16[2].end == 7
+
+    let utf8: [u64] = [
+        0, 0, 2, 0, 0,
+        0, 2, 4, 0, 0,
+        0, 4, 1, 0, 0,
+    ]
+    let t8 = decode_semantic_tokens(uni, ulegend, utf8, "utf-8")
+    assert t8.len() == 3
+    assert t8[0].start == 0 && t8[0].end == 2
+    assert t8[1].start == 2 && t8[1].end == 6
+    assert t8[2].start == 6 && t8[2].end == 7
+
+    let utf32: [u64] = [
+        0, 0, 1, 0, 0,
+        0, 1, 1, 0, 0,
+        0, 1, 1, 0, 0,
+    ]
+    let t32 = decode_semantic_tokens(uni, ulegend, utf32, "utf-32")
+    assert t32.len() == 3
+    assert t32[0].start == 0 && t32[0].end == 2
+    assert t32[1].start == 2 && t32[1].end == 6
+    assert t32[2].start == 6 && t32[2].end == 7
+}
+
+test "semantic overlay replaces token spans and preserves fallback coverage" {
+    let base: Vec<syntax.Span> = []
+    base.push(syntax.Span { start: 0, end: 4, tone: syntax.Tone.Keyword })
+    base.push(syntax.Span { start: 4, end: 7, tone: syntax.Tone.Space })
+    base.push(syntax.Span { start: 7, end: 10, tone: syntax.Tone.Plain })
+    let sem: Vec<SemanticToken> = []
+    sem.push(SemanticToken { line: 0, start: 1, end: 3, tone: syntax.Tone.StringLit })
+    sem.push(SemanticToken { line: 0, start: 7, end: 9, tone: syntax.Tone.Number })
+    let out: Vec<syntax.Span> = []
+    overlay_semantic_tokens(base, sem, 10, mut out)
+    assert out.len() > 0
+    assert out[0].start == 0
+    assert out[out.len() - 1].end == 10
+    for i in 1..out.len() {
+        assert out[i - 1].end == out[i].start
+    }
+    assert span_tone_at(out, 0) == syntax.Tone.Keyword
+    assert span_tone_at(out, 1) == syntax.Tone.StringLit
+    assert span_tone_at(out, 2) == syntax.Tone.StringLit
+    assert span_tone_at(out, 3) == syntax.Tone.Keyword
+    assert span_tone_at(out, 4) == syntax.Tone.Space
+    assert span_tone_at(out, 7) == syntax.Tone.Number
+    assert span_tone_at(out, 9) == syntax.Tone.Plain
+
+    let tokens: Vec<SemanticToken> = []
+    tokens.push(SemanticToken { line: 0, start: 0, end: 2, tone: syntax.Tone.Keyword })
+    tokens.push(SemanticToken { line: 1, start: 0, end: 2, tone: syntax.Tone.Comment })
+    tokens.push(SemanticToken { line: 1, start: 4, end: 6, tone: syntax.Tone.Number })
+    tokens.push(SemanticToken { line: 3, start: 0, end: 2, tone: syntax.Tone.Type })
+    let line1 = semantic_tokens_for_line(tokens, 1)
+    assert line1.len() == 2
+    assert line1[0].tone == syntax.Tone.Comment
+    assert line1[1].tone == syntax.Tone.Number
+    assert semantic_tokens_for_line(tokens, 2).len() == 0
+}

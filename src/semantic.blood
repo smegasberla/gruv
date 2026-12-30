@@ -1,0 +1,199 @@
+namespace gruv
+
+/// One LSP semantic token resolved to a line-local byte span and Gruv tone.
+@derive(Copy)
+pub struct SemanticToken {
+    pub line: u64
+    pub start: u64
+    pub end: u64
+    pub tone: syntax.Tone
+}
+
+/// Maps a server-provided semantic token type name to a syntax tone. Covers standard LSP
+/// names and Prism's PrismX/Facet families, then falls back by name shape so new token types
+/// from future Prism releases highlight sensibly without a Gruv update.
+pub fn semantic_tone_for_type(name: str) -> syntax.Tone {
+    let n = ascii_lower_copy(name)
+    if n == "keyword" || n == "facetkeyword" || n == "facetprismcmd" || n == "facetflag" { return syntax.Tone.Keyword }
+    if n == "string" || n == "facetshell" { return syntax.Tone.StringLit }
+    if n == "number" { return syntax.Tone.Number }
+    if n == "comment" { return syntax.Tone.Comment }
+    if n == "type" || n == "enum" || n == "struct" || n == "typeparameter" || n == "namespace" || n == "interface" { return syntax.Tone.Type }
+    if n == "function" || n == "method" || n == "macro" || n == "decorator" || n == "facettask" || n == "prismxevent" { return syntax.Tone.Function }
+    if n == "variable" || n == "facetenv" { return syntax.Tone.Variable }
+    if n == "parameter" { return syntax.Tone.Parameter }
+    if n == "property" || n == "field" || n == "prismxproperty" { return syntax.Tone.Property }
+    if n == "enummember" { return syntax.Tone.Constant }
+    if n == "operator" { return syntax.Tone.Operator }
+    if n == "prismxcomponent" || n == "prismxsurface" || n == "prismxwidget" { return syntax.Tone.Type }
+    if n == "prismxsignal" || n == "prismxstyle" || n == "prismxanimation" || n == "prismxtransition" { return syntax.Tone.Keyword }
+    if n.contains("enummember") { return syntax.Tone.Constant }
+    if n.contains("comment") { return syntax.Tone.Comment }
+    if n.contains("operator") { return syntax.Tone.Operator }
+    if n.contains("string") || n.contains("shell") || n.contains("text") { return syntax.Tone.StringLit }
+    if n.contains("number") { return syntax.Tone.Number }
+    if n.contains("property") || n.contains("prop") || n.contains("field") { return syntax.Tone.Property }
+    if n.contains("parameter") || n.contains("param") { return syntax.Tone.Parameter }
+    if n.contains("event") || n.contains("function") || n.contains("method") || n.contains("macro") || n.contains("decorator") || n.contains("task") { return syntax.Tone.Function }
+    if n.contains("keyword") || n.contains("flag") || n.contains("cmd") || n.contains("signal") || n.contains("style") || n.contains("animation") || n.contains("transition") { return syntax.Tone.Keyword }
+    if n.contains("env") || n.contains("variable") { return syntax.Tone.Variable }
+    if n.contains("const") { return syntax.Tone.Constant }
+    if n.contains("type") || n.contains("enum") || n.contains("struct") || n.contains("interface") || n.contains("namespace") || n.contains("component") || n.contains("surface") || n.contains("widget") || n.contains("class") { return syntax.Tone.Type }
+    if n.starts_with("prismx") { return syntax.Tone.Type }
+    if n.starts_with("facet") { return syntax.Tone.Keyword }
+    syntax.Tone.Plain
+}
+
+priv fn sem_utf8_len(b0: u8) -> u64 {
+    if b0 < 0x80u8 { return 1 }
+    if b0 < 0xE0u8 { return 2 }
+    if b0 < 0xF0u8 { return 3 }
+    4
+}
+
+/// Converts a server column inside one line into a byte offset for UTF-8, UTF-16, or UTF-32.
+fn sem_col_to_byte(line: str, want_units: u64, encoding: str) -> u64 {
+    if encoding == "utf-8" {
+        return std.num.min<u64>(want_units, line.len())
+    }
+    let utf32 = encoding == "utf-32"
+    let i: u64 = 0
+    let units: u64 = 0
+    while i < line.len() && units < want_units {
+        let l = sem_utf8_len(line.byte(i))
+        let add: u64 = if utf32 { 1 } else if l == 4 { 2 } else { 1 }
+        if units + add > want_units { break }
+        units += add
+        let next = i + l
+        i = if next > line.len() { line.len() } else { next }
+    }
+    i
+}
+
+fn line_start_offsets(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0u64]
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' { starts.push(i + 1) }
+        i += 1
+    }
+    starts
+}
+
+fn line_text_bounds(text: str, starts: [u64], li: u64) -> (u64, u64) {
+    let n = text.len()
+    if li >= starts.len() { return (n, n) }
+    let ls = starts[li]
+    let le = n
+    if li + 1 < starts.len() {
+        le = starts[li + 1]
+        if le > ls && text.byte(le - 1) == '\n' { le -= 1 }
+        if le > ls && text.byte(le - 1) == '\r' { le -= 1 }
+    }
+    (ls, le)
+}
+
+/// Decodes LSP semantic-token relative tuples `(deltaLine, deltaStart, length, type, modifiers)`
+/// using the server-supplied legend and position encoding ("utf-16" by default, "utf-8",
+/// or "utf-32" when the server reports it).
+pub fn decode_semantic_tokens(text: str, legend: [str], data: [u64], encoding: str) -> Vec<SemanticToken> {
+    let out: Vec<SemanticToken> = []
+    if data.len() < 5 || legend.len() == 0 { return out }
+    let starts = line_start_offsets(text)
+    let i: u64 = 0
+    let prev_line: u64 = 0
+    let prev_col: u64 = 0
+    while i + 4 < data.len() {
+        let dline = data[i]
+        let dcol = data[i + 1]
+        let length = data[i + 2]
+        let type_idx = data[i + 3]
+        i += 5
+        let abs_line = prev_line + dline
+        let abs_col = if dline == 0 { prev_col + dcol } else { dcol }
+        prev_line = abs_line
+        prev_col = abs_col
+        if length == 0 || abs_line >= starts.len() || type_idx >= legend.len() { continue }
+        let (ls, le) = line_text_bounds(text, starts, abs_line)
+        let line = text[ls..le]
+        let start_b = sem_col_to_byte(line, abs_col, encoding)
+        let end_b = sem_col_to_byte(line, abs_col + length, encoding)
+        if end_b > start_b {
+            out.push(SemanticToken {
+                line: abs_line,
+                start: start_b,
+                end: end_b,
+                tone: semantic_tone_for_type(legend[type_idx]),
+            })
+        }
+    }
+    out
+}
+
+/// Returns semantic tokens belonging to one 0-based line; LSP arrays are line-sorted.
+pub fn semantic_tokens_for_line(tokens: [SemanticToken], line: u64) -> Vec<SemanticToken> {
+    let out: Vec<SemanticToken> = []
+    let lo: u64 = 0
+    let hi: u64 = tokens.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if tokens[mid].line < line { lo = mid + 1 } else { hi = mid }
+    }
+    let i = lo
+    while i < tokens.len() && tokens[i].line == line {
+        out.push(tokens[i])
+        i += 1
+    }
+    out
+}
+
+priv fn emit_span(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) {
+    if end <= start { return }
+    let n = out.len()
+    if n > 0 {
+        let last = out[n - 1]
+        if last.end == start && last.tone == tone {
+            out.truncate(n - 1)
+            out.push(syntax.Span { start: last.start, end, tone })
+            return
+        }
+    }
+    out.push(syntax.Span { start, end, tone })
+}
+
+/// Overlays semantic spans over the local fallback spans while keeping full line coverage.
+/// Gaps between semantic tokens retain the fallback tone (whitespace, punctuation, plain text).
+pub fn overlay_semantic_tokens(base: [syntax.Span], sem: [SemanticToken], line_len: u64, mut out: Vec<syntax.Span>) {
+    out.clear()
+    if line_len == 0 { return }
+    let bi: u64 = 0
+    let si: u64 = 0
+    let pos: u64 = 0
+    while pos < line_len {
+        while bi < base.len() && base[bi].end <= pos { bi += 1 }
+        while si < sem.len() && sem[si].end <= pos { si += 1 }
+        let next_bound = line_len
+        if bi < base.len() {
+            let b = base[bi]
+            if b.start > pos { if b.start < next_bound { next_bound = b.start } }
+            else if pos < b.end { if b.end < next_bound { next_bound = b.end } }
+        }
+        if si < sem.len() {
+            let s = sem[si]
+            if s.start > pos { if s.start < next_bound { next_bound = s.start } }
+            else if pos < s.end { if s.end < next_bound { next_bound = s.end } }
+        }
+        let end = if next_bound > pos { next_bound } else { line_len }
+        let tone = syntax.Tone.Plain
+        if bi < base.len() {
+            let b = base[bi]
+            if pos >= b.start && pos < b.end { tone = b.tone }
+        }
+        if si < sem.len() {
+            let s = sem[si]
+            if pos >= s.start && pos < s.end { tone = s.tone }
+        }
+        emit_span(mut out, pos, end, tone)
+        pos = end
+    }
+}

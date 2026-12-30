@@ -20,6 +20,8 @@ pub fn Buffer.refresh_language(mut b: Buffer, path: str) {
     b.checkpoints.push(syntax.start(hint))
     b.custom_states.clear()
     b.custom_states.push(0u64)
+    b.sem_tokens.clear()
+    b.sem_rev = std.u64.MAX
     b.lexed_upto = 1
     b.dirty_from = 0
     b.ensure_checkpoints(b.line_count())
@@ -36,6 +38,14 @@ pub fn Buffer.lex_line_spans(mut b: Buffer, li: u64, line: str, mut out: Vec<syn
     } else {
         let lx = if li < b.checkpoints.len() { b.checkpoints[li] } else { syntax.start(lang_syntax_hint(b.lang_id)) }
         syntax.lex_line(mut lx, line, mut out)
+    }
+    if b.sem_rev == b.doc.rev() && !b.sem_tokens.is_empty() {
+        let sem_line = semantic_tokens_for_line(b.sem_tokens, li)
+        if !sem_line.is_empty() {
+            let base: Vec<syntax.Span> = []
+            for sp in out { base.push(sp) }
+            overlay_semantic_tokens(base, sem_line, line.len(), mut out)
+        }
     }
 }
 
@@ -136,6 +146,8 @@ pub struct Buffer {
     pub dirty_cache: bool = false
     pub indent: u64 = 4
     pub sel_stack: Vec<u64> = []
+    pub sem_tokens: Vec<SemanticToken> = []
+    pub sem_rev: u64 = std.u64.MAX
 }
 
 pub fn Buffer.new(path: str, text: str) -> Buffer {
@@ -159,6 +171,8 @@ pub fn Buffer.new(path: str, text: str) -> Buffer {
     b.checkpoints.push(syntax.start(syn_hint))
     b.custom_states.clear()
     b.custom_states.push(0u64)
+    b.sem_tokens.clear()
+    b.sem_rev = std.u64.MAX
     b.lexed_upto = 1
     b.goal_col = 0
     b.saved_text = text.clone()
