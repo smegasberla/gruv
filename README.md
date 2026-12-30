@@ -45,19 +45,19 @@ Release assets are expected to be named `gruv-<os>-<arch>` for Unix (`gruv-linux
 
 ```sh
 # Download and run the installer (latest release or source fallback)
-curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/install.sh | sh
 
 # Or inspect first, then run
-curl -fsSLO https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/install.sh
 sh install.sh
 
 # Pin a release tag, choose a prefix, or force a local source build
-curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.sh | sh -s -- --version v0.1.0
-curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.sh | sh -s -- --prefix "$HOME/.local"
-curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.sh | sh -s -- --from-source --verify
+curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/install.sh | sh -s -- --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/install.sh | sh -s -- --prefix "$HOME/.local"
+curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/install.sh | sh -s -- --from-source --verify
 
 # Uninstall
-curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/uninstall.sh | sh
+curl -fsSL https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/uninstall.sh | sh
 ```
 
 The installers live in `scripts/` in this repository. The binary is installed to `$HOME/.local/bin/gruv` by default (`--system` uses `/usr/local/bin`; `--bin-dir DIR` overrides the directory directly). `scripts/install.sh` prints a `PATH` hint if the target directory is not on `PATH`; it does not edit shell startup files. `scripts/install.sh --help` and `scripts/uninstall.sh --help` list all options and environment variables (`GRUV_REPO`, `GRUV_VERSION`, `GRUV_PREFIX`, `GRUV_BIN_DIR`, `GRUV_BASE_URL`, `GRUV_FROM_SOURCE`, `GRUV_VERIFY`, `DESTDIR`).
@@ -68,7 +68,7 @@ Run in a normal PowerShell window (no admin needed for the default per-user inst
 
 ```powershell
 # Install (latest release or source fallback)
-irm https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/install.ps1 | iex
 
 # Or download and run with options from the repository root
 .\scripts\install.ps1 -Version v0.1.0 -Prefix "$env:LOCALAPPDATA\Programs\gruv"
@@ -76,7 +76,7 @@ irm https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/install.ps1 
 .\scripts\install.ps1 -System   # installs to %ProgramFiles%\Gruv\bin; requires Administrator
 
 # Uninstall
-irm https://raw.githubusercontent.com/smegasberla/gruv/main/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/smegasberla/gruv/master/scripts/uninstall.ps1 | iex
 ```
 
 The default install directory is `%LOCALAPPDATA%\Programs\gruv\bin\gruv.exe` and the installer adds it to your user `PATH` (use `-NoPathUpdate` to skip that; restart your terminal afterwards). `-Version`, `-Repo`, `-Prefix`, `-BinDir`, `-BaseUrl`, `-System`, `-FromSource`, `-Verify`, `-NoPathUpdate`, and `-Help` are supported.
