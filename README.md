@@ -87,14 +87,15 @@ The default install directory is `%LOCALAPPDATA%\Programs\gruv\bin\gruv.exe` and
 
 - **Always-writing editor core** on `ui.doc.Document`: bounded undo/redo history, CRLF normalization, auto-indent on `Enter` (2 spaces for `.blood`, 4 otherwise), tab-to-space insertion, grapheme-safe caret movement, Shift selection, word motion, and scroll-to-caret.
 - **Auto-closing brackets, quotes & HTML tags** (`src/autoclose.blood`): pairs `()`, `[]`, `{}`, `""`, `''`, and backticks; type-over closing pairs; wrap selection; smart pair Backspace; `Enter` between a pair or `<tag></tag>` expands onto indented lines; typing `>` in markup files (HTML, XML, Vue, Svelte, Astro, JSX/TSX) inserts `</tag>` and places the caret between tags (void elements such as `<br>` and `<img>` stay unclosed). Pairing is skipped inside each language's line comments (`//`, `#`, `--`, `;`, `%`, `!`, `<!--`) and strings; `'` is left plain in Markdown, `.txt`, Lisp, Scheme, and Clojure.
-- **Safety guards:** `Ctrl+N` prompts for a real project file name (never an auto-named `untitled-*.blood` scratch buffer) and refuses to overwrite an existing file. First `Ctrl+Q` or `Ctrl+W` on unsaved work only arms a confirmation and explains it on the Ribbon; pressing it a second time discards. Any other key disarms the `Ctrl+Q` guard.
+- **Safety guards:** `Ctrl+N` prompts for a real project file name (never an auto-named `untitled-*.blood` scratch buffer) and refuses to overwrite an existing file. Launching Gruv or closing the last open buffer leaves the workspace empty instead of synthesizing an `untitled-<n>.blood` buffer. First `Ctrl+Q` or `Ctrl+W` on unsaved work only arms a confirmation and explains it on the Ribbon; pressing it a second time discards. Any other key disarms the `Ctrl+Q` guard.
 - **Input robustness:** bracketed paste (`CSI 200~ … CSI 201~`) is intercepted before key decoding and inserted as one sanitized edit; control characters, C0/C1 controls, noncharacters, and Kitty private-use keycodes (`0xE000..0xF8FF`) are never inserted as stray glyphs. Symbols such as `#` and `<` work in both legacy and Kitty CSI `u` terminals (including sequences without associated text via a US Shift-symbol map), keypad digits/operators map cleanly (`57399..57416`), and AltGr (`Ctrl+Alt`) symbols insert without triggering Ctrl shortcuts. Under the Kitty keyboard protocol, characters are taken from the terminal's reported text as-is (without re-applying a US Shift map), so non-US layouts where `;` or `:` require `Shift` (such as Italian `Shift+,` for `;`) insert the right symbol.
 
 ### Workspace & interface
 
 - **Persistent file sidebar** (`26` columns, auto-hidden when the terminal is narrower than `100` columns) with directory expansion/collapse, Nerd Font folder and language icons, fuzzy filter-as-you-type (`subseq_score` top-300), dirty-buffer markers, active-file highlight, file create/rename/refresh, and double-press guarded file/empty-folder deletion. Dot-directories such as `.github` and `.vscode` are shown (`.git`, `.blood`, `node_modules`, `target`, `__pycache__`, `.cache`, `.DS_Store` are skipped), and symlinked directories are recognized and expandable.
 - **10-cell Spine** on every code line: caret pip, right-aligned line numbers, and an indentation-aware scope rail (`│` / `├`) for the innermost block around the caret.
-- **Trail Bar** (row 0) showing open buffers with per-language Nerd Font icons, dirty `●` indicators, and active pill highlight (`Alt+Tab` cycles them, click a pill to switch), replacing tab bars and jump lists.
+- **Trail Bar** (row 0) showing open buffers with per-language Nerd Font icons, dirty `●` indicators, a per-file `×` close control on the right side of every pill, and active pill highlight (`Alt+Tab` cycles them, click a pill to switch, click `×` to close), replacing tab bars and jump lists.
+- **Session persistence** (`src/session.blood`): the selected theme, open files, active buffer, per-buffer caret/scroll positions, sidebar visibility, expanded folders, and sidebar selection are saved as JSON and restored on the next launch. Missing files are skipped, malformed session files are ignored, and no untitled buffer is created. The default session path is `$XDG_CONFIG_HOME/gruv/session.json` (or `~/.config/gruv/session.json`), `%APPDATA%\gruv\session.json` on Windows, or `.gruv/session.json` as a fallback; override it with `GRUV_SESSION_FILE`.
 - **Ribbon** (bottom row) with live context (`file line:col` or sidebar help), context key hints, LSP server status (`lsp: clangd ready`, etc.), and transient status messages.
 - **Language & folder icons:** colored single-cell Nerd Font icons for folders (open/closed), special filenames (`.gitignore`, `README.md`, `Dockerfile`, `package.json`, `CMakeLists.txt`, etc.), and all 80 built-in languages (with the language registry as the fallback for every recognized extension and filename) in the sidebar, Trail Bar, and Quick Open lens. Requires a Nerd Font (verified with JetBrainsMono Nerd Font Mono).
 - **Command Palette** (`src/commands.blood`): open with `F1`, `Ctrl+Shift+P`, or `Alt+X` to search and run editor, file, view, HTML, and LSP commands by keyboard or mouse, with subsequence fuzzy ranking and a compact floating box.
@@ -132,6 +133,8 @@ Switch themes from the Command Palette (`F1`, `Ctrl+Shift+P`, or `Alt+X`):
 - Type `theme` to filter every `Theme: <name>` command, then press `Enter` to apply the highlighted theme. The whole editor canvas, sidebar, popups, selection, syntax colors, and ribbon update immediately.
 - `Theme: Next Theme` cycles through built-in and loaded custom themes.
 - `Theme: Reload Custom Themes` rescans the custom theme directories without restarting Gruv.
+
+The selected theme is persisted in the session file (`$XDG_CONFIG_HOME/gruv/session.json`, `~/.config/gruv/session.json`, or `GRUV_SESSION_FILE`) and restored on the next launch, including loaded custom themes.
 
 ### Custom themes
 
@@ -194,7 +197,8 @@ blood build -o ./gruv
 # Run: opens the given file in the root of your current directory's sidebar.
 ./gruv path/to/file.blood
 
-# Or run with no argument: opens DESIGN.md (or docs/DESIGN.md) if present, else README.md, else a new untitled buffer.
+# Or run with no argument: restores the saved session (theme, open files, active tab, sidebar state).
+# With no saved session yet, opens DESIGN.md (or docs/DESIGN.md) if present, else README.md.
 ./gruv
 ```
 
@@ -220,7 +224,7 @@ Gruv requires an interactive terminal (TTY). Running it with stdout detached fro
 | `Ctrl+A` | Select all |
 | `Esc` | Close completion / hover / palette first, then collapse selection or clear status message |
 | `Ctrl+S` | Save active buffer |
-| `Ctrl+W` | Close active buffer (press twice to discard unsaved changes) |
+| `Ctrl+W` | Close active buffer (press twice to discard unsaved changes; each Trail pill also has a clickable `×`) |
 | `Ctrl+N` | Prompt for a new file name (on the Ribbon/sidebar) and create it on disk, then open it — works from code or sidebar focus, refuses to overwrite existing files, `Esc` cancels |
 | `Alt+Tab` / `Alt+Shift+Tab` | Next / previous open buffer (`Ctrl+Tab` / `Ctrl+PageDown` / `Ctrl+PageUp` also switch) |
 | `Ctrl+Q` | Quit (press twice when buffers have unsaved changes) |
@@ -385,6 +389,7 @@ gruv/
 │   ├── paint.blood                terminal.Grid painting
 │   ├── palette.blood              Ember Darkroom token mapping
 │   ├── selection.blood            selection and comment toggling
+│   ├── session.blood              JSON session persistence for theme/workspace
 │   ├── sidebar.blood              file tree sidebar
 │   └── themes.blood               built-in and custom themes
 ├── tests/
@@ -395,6 +400,7 @@ gruv/
 │   ├── icons_tests.blood
 │   ├── langs_tests.blood
 │   ├── paint_tests.blood
+│   ├── session_tests.blood
 │   ├── sidebar_tests.blood
 │   └── themes_tests.blood
 ├── package.blood                  package manifest and entry declaration
@@ -420,6 +426,7 @@ gruv/
 | `src/paint.blood` | Direct `terminal.Grid` painting: sidebar, Trail Bar, context air, Spine + scope rail, code + syntax spans, Ribbon |
 | `src/palette.blood` | `Palette` color tokens, default `Palette {}` (Ember Darkroom), and `syntax.Tone` → style mapping |
 | `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading, theme switching helpers |
+| `src/session.blood` | Session JSON schema, config path resolution, save/restore of theme, open buffers, active tab, cursor/view and sidebar state |
 | `src/autoclose.blood` | Pair/quote auto-closing, type-over, selection wrapping, pair Backspace, smart `Enter`, HTML tag closing & void-tag rules |
 | `src/lsp.blood` | Multi-language server mapping & binary lookup (with fallbacks), local IntelliSense candidates from the language registry, completion filtering/acceptance, hover/diagnostic UI state |
 | `src/lsp_client.blood` | Non-blocking stdio LSP client: JSON-RPC framing, UTF-16 position & URI helpers, lifecycle, `didOpen`/`didChange`, completion/hover/definition responses, diagnostics |
@@ -427,6 +434,7 @@ gruv/
 | `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` handshake/completion/hover/diagnostics roundtrip, HTML burst Enter |
 | `tests/langs_tests.blood` | Language registry tests: 80-language uniqueness, path detection, custom lexer tones/state, comment markers & block toggling, icons, LSP specs, completion keywords |
 | `tests/themes_tests.blood` | Theme registry uniqueness/default checks, command palette switching + painted palette, custom JSON parsing/aliases, custom file loading/reload |
+| `tests/session_tests.blood` | Session roundtrip (theme, open files, active tab, cursor/scroll, sidebar state), missing-file skipping, root mismatch theme restore, malformed session handling |
 | `tests/*_tests.blood` | Headless unit and grid-rendering tests (`blood test`) |
 | `design/brand/logo*.svg` | Original Gruv logo lockups and app mark used in this README |
 | `design/palette.json`, `design/custom-theme.example.json` | Ember Darkroom tokens and a copyable custom theme starting point |

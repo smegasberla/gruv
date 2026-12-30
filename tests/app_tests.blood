@@ -1,5 +1,17 @@
 namespace gruv
 
+priv fn new_scratch_app(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
 priv fn send_key(mut a: App, c: u32, mods: u8) -> bool needs { std.sys.Fs } {
     a.handle_key(c, mods, terminal.KEY_PRESS)
 }
@@ -102,13 +114,42 @@ test "editing keys, undo/redo, save and dirty close/quit guards" {
         assert app.buffers.len() == 1 && app.buffers[0].is_dirty()
         assert app.close_armed
         let _ = send_key(mut app, 'w', terminal.MOD_CTRL)
-        assert app.buffers.len() == 1
-        assert app.buffers[0].display_name().starts_with("untitled-")
-        assert !app.buffers[0].is_dirty()
+        assert app.buffers.is_empty()
+        assert app.active == 0
+        assert app.status.contains("closed")
+        assert !std.sys.Fs.exists("${td.path()}/untitled-1.blood")?
 
+        // Reopen a real file to exercise the dirty quit guard on a non-empty workspace.
+        assert app.open_path(path)
         let _ = send_key(mut app, 'h', 0)
+        assert app.buffers[0].is_dirty()
         assert !send_key(mut app, 'q', terminal.MOD_CTRL)
         assert send_key(mut app, 'q', terminal.MOD_CTRL)
+    }
+}
+
+test "startup never synthesizes untitled buffers" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-start")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        let empty: [str] = []
+        app.open_startup_targets(empty, true)
+        assert app.buffers.is_empty()
+        app.open_startup_targets(empty, false)
+        assert app.buffers.is_empty()
+        assert !std.sys.Fs.exists(std.path.join(root, "untitled-1.blood"))?
+
+        let note = std.path.join(root, "hello.blood")
+        std.sys.write_text(note, "fn hi() {}\n")?
+        let app2 = App.new(root)
+        let explicit: [str] = [note]
+        app2.open_startup_targets(explicit, true)
+        assert app2.buffers.len() == 1
+        assert app2.buffers[0].display_name() == "hello.blood"
+        assert !std.sys.Fs.exists(std.path.join(root, "untitled-1.blood"))?
     }
 }
 
@@ -116,7 +157,7 @@ test "Thumb Layer widen shrink change delete yank paste" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
-        app.new_untitled()
+        new_scratch_app(mut app)
         app.buffers[0].insert_text("fn foo(a: u64, b: u64) -> u64 {\n  let result = a + b\n  result\n}\n")
         // Place caret inside 'result' on line 2 (byte offset of 'result').
         let text = app.buffers[0].doc.to_str()
@@ -155,7 +196,7 @@ test "Thumb Layer Alt+C changes word and Alt+D cuts line" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
-        app.new_untitled()
+        new_scratch_app(mut app)
         app.buffers[0].insert_text("alpha beta gamma\n")
         app.buffers[0].set_caret(7, false) // inside 'beta'
 
@@ -206,7 +247,7 @@ test "find live, step, replace current and replace all" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
-        app.new_untitled()
+        new_scratch_app(mut app)
         app.buffers[0].insert_text("Foo foo FOO bar foo\n")
         app.buffers[0].set_caret(0, false)
         let _ = send_key(mut app, 'f', terminal.MOD_CTRL)
@@ -260,7 +301,7 @@ test "rename identifier in file via Alt+R prompt" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
-        app.new_untitled()
+        new_scratch_app(mut app)
         app.buffers[0].insert_text("let foo = 1\nlet foo_bar = foo + 1\n")
         app.buffers[0].set_caret(5, false)
         let _ = send_key(mut app, 'r', terminal.MOD_ALT)
@@ -336,15 +377,16 @@ test "sidebar new, rename, and double-Delete file operations" {
     }
 }
 
-test "mouse click, drag selection, Trail click and switching" {
+test "mouse click, drag selection, Trail click, close and switching" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
         let app = App.new(root)
-        app.new_untitled()
+        new_scratch_app(mut app)
         app.buffers[0].insert_text("abcdefgh\nsecond line here\n")
         app.buffers[0].set_caret(0, false)
         app.cols = 120
         app.rows = 40
+        let _ = app.buffers[0].is_dirty()
         let cx = code_origin_x(app)
         app.handle_mouse(terminal.MOUSE_PRESS, 0, cx.to_u32() + 1, 2, 0)
         assert app.mouse_dragging
@@ -353,15 +395,36 @@ test "mouse click, drag selection, Trail click and switching" {
         assert !app.mouse_dragging
         assert app.buffers[0].doc.to_str()[app.buffers[0].sel_start()..app.buffers[0].sel_end()] == "bcdef"
 
-        app.new_untitled()
+        new_scratch_app(mut app)
         assert app.active == 1
-        // Click first Trail pill (starts at ex+8, width for untitled-1.blood = 14 -> covers cols ex+8..ex+26).
+        // Click first Trail pill (starts at ex+8; close control sits on its right side).
         app.handle_mouse(terminal.MOUSE_PRESS, 0, (editor_origin_x(app) + 10).to_u32(), 0, 0)
         assert app.active == 0
 
         // Alt+] switches to next buffer without OS interception.
         let _ = send_key(mut app, ']', terminal.MOD_ALT)
         assert app.active == 1
+
+        // Clicking the × on the clean second pill closes it immediately.
+        let ex = editor_origin_x(app)
+        let px0 = ex + 8
+        let w0 = std.text.str_width(app.buffers[0].display_name())
+        let pw0 = trail_pill_width(w0, app.buffers[0].dirty_cache)
+        let px1 = px0 + pw0
+        let w1 = std.text.str_width(app.buffers[1].display_name())
+        let close1 = trail_pill_close_x(px1, w1, app.buffers[1].dirty_cache)
+        app.handle_mouse(terminal.MOUSE_PRESS, 0, close1.to_u32(), 0, 0)
+        assert app.buffers.len() == 1
+        assert app.active == 0
+
+        // Clicking × on the dirty first pill arms, then discards and leaves an empty workspace.
+        let close0 = trail_pill_close_x(px0, w0, app.buffers[0].dirty_cache)
+        app.handle_mouse(terminal.MOUSE_PRESS, 0, close0.to_u32(), 0, 0)
+        assert app.buffers.len() == 1
+        assert app.close_armed
+        let close0b = trail_pill_close_x(px0, w0, app.buffers[0].dirty_cache)
+        app.handle_mouse(terminal.MOUSE_PRESS, 0, close0b.to_u32(), 0, 0)
+        assert app.buffers.is_empty()
     }
 }
 

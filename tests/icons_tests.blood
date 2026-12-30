@@ -1,9 +1,21 @@
 namespace gruv
 
+priv fn new_scratch_icon(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
 test "backspace and delete keys remove characters and words through App.handle_key" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let app = App.new(".")
-        app.new_untitled()
+        new_scratch_icon(mut app)
         app.buffers[0].insert_text("hello world\nsecond line\n")
         // Place caret at end of line 0 (after "world", offset 11).
         app.buffers[0].set_caret(11, false)
@@ -173,7 +185,7 @@ test "sidebar delete handles files, protects non-empty folders, and deletes empt
 test "symbol input never inserts private-use glyphs and resolves shifted keys" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let app = App.new(".")
-        app.new_untitled()
+        new_scratch_icon(mut app)
 
         for code in [57344u32, 57376u32, 57392u32, 57430u32, 63743u32] {
             let _ = app.handle_key(code, 0, terminal.KEY_PRESS)

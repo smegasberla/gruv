@@ -1,0 +1,100 @@
+namespace gruv
+
+test "session persists theme, open files, active buffer, cursor and sidebar state" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-session")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let p1 = std.path.join(root, "alpha.blood")
+        let p2 = std.path.join(root, "beta.txt")
+        std.sys.write_text(p1, "line0\nline1\nline2\nline3\nline4\n0123456789abcdef\nline6\nline7\nline8\nline9\n")?
+        std.sys.write_text(p2, "beta content\n")?
+        let sub = std.path.join(root, "subdir")
+        std.sys.Fs.make_dir_all(sub)?
+        let session_path = std.path.join(std.path.join(root, "config"), "session.json")
+
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        app.cols = 80
+        app.rows = 5
+        app.session_path = session_path.clone()
+        assert app.open_path(p1)
+        assert app.open_path(p2)
+        let _ = app.apply_theme_by_id("tokyo-night")
+        app.switch_by(-1)
+        assert app.active == 0
+        app.buffers[0].set_caret(38, false)
+        app.buffers[0].scroll_x = 2
+        app.buffers[0].scroll_y = 4
+        app.sidebar.expanded.insert(sub.clone())
+        app.toggle_sidebar_visible()
+        assert !app.sidebar.visible
+        app.save_session()
+        assert std.sys.Fs.exists(session_path)?
+
+        let app2 = App.new(root)
+        app2.sidebar.rebuild()
+        app2.cols = 80
+        app2.rows = 5
+        assert app2.load_session_from(session_path)
+        assert app2.theme_id == "tokyo-night"
+        assert app2.theme_name == "Tokyo Night"
+        assert app2.palette.bg == terminal.hex_color(0x1A1B26)
+        assert !app2.sidebar.visible
+        assert app2.sidebar.expanded.contains(sub)
+        assert app2.buffers.len() == 2
+        assert app2.buffers[0].display_name() == "alpha.blood"
+        assert app2.buffers[1].display_name() == "beta.txt"
+        assert app2.active == 0
+        assert app2.buffers[0].caret == 38
+        assert app2.buffers[0].anchor == 38
+        assert app2.buffers[0].scroll_x == 2
+        assert app2.buffers[0].scroll_y == 4
+    }
+}
+
+test "session load skips missing files and falls back safely" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-session-bad")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let kept = std.path.join(root, "kept.txt")
+        std.sys.write_text(kept, "kept\n")?
+        let missing = std.path.join(root, "gone.txt")
+        let session_path = std.path.join(root, "session.json")
+        let saved = SessionState {
+            root: root.clone(),
+            theme_id: "nord",
+            active: 1,
+            files: [
+                SessionBuffer { path: kept.clone() },
+                SessionBuffer { path: missing.clone() },
+            ],
+        }
+        std.sys.write_text(session_path, std.json.encode(saved))?
+
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        assert app.load_session_from(session_path)
+        assert app.theme_id == "nord"
+        assert app.buffers.len() == 1
+        assert app.buffers[0].display_name() == "kept.txt"
+        assert app.active == 0
+
+        let other = std.path.join(root, "other")
+        std.sys.Fs.make_dir_all(other)?
+        let app_other = App.new(other)
+        app_other.sidebar.rebuild()
+        assert !app_other.load_session_from(session_path)
+        assert app_other.theme_id == "nord"
+        assert app_other.buffers.is_empty()
+
+        let bad = std.path.join(root, "bad-session.json")
+        std.sys.write_text(bad, "{not valid json")?
+        let app_bad = App.new(root)
+        app_bad.sidebar.rebuild()
+        assert !app_bad.load_session_from(bad)
+        assert app_bad.theme_id == "ember-darkroom"
+        assert app_bad.buffers.is_empty()
+    }
+}

@@ -198,10 +198,12 @@ priv fn paint_trail(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
             let ic = file_icon_info(nm)
             put_ch(mut g, x + 1, 0, ic.0, sty(terminal.hex_color(ic.1), bg))
             let name_x = x + 3
-            let _ = terminal.put_str_clipped(mut g, name_x, 0, w + 1, nm, sty(if is_act { p.fg } else { p.fg_muted }, bg))
+            let _ = terminal.put_str_clipped(mut g, name_x, 0, w, nm, sty(if is_act { p.fg } else { p.fg_muted }, bg))
             if b.dirty_cache {
-                put_ch(mut g, name_x + w + 1, 0, "●", sty(p.accent, bg))
+                put_ch(mut g, x + w + 4, 0, "●", sty(p.accent, bg))
             }
+            let close_x = trail_pill_close_x(x, w, b.dirty_cache)
+            put_ch(mut g, close_x, 0, "×", sty(if is_act { p.fg_muted } else { p.fg_faint }, bg))
             x += pw
         } else {
             break

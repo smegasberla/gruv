@@ -16,7 +16,12 @@ pub fn editor_origin_x(a: App) -> u64 {
 
 /// Width in columns of one Trail Bar pill; shared by paint_trail and mouse hit-testing.
 pub fn trail_pill_width(name_w: u64, dirty: bool) -> u64 {
-    name_w + 5 + if dirty { 2 } else { 0 }
+    name_w + 6 + if dirty { 1 } else { 0 }
+}
+
+/// Column of a Trail pill's close control; the hit target also covers the trailing gap.
+pub fn trail_pill_close_x(pill_x: u64, name_w: u64, dirty: bool) -> u64 {
+    pill_x + name_w + 4 + if dirty { 1 } else { 0 }
 }
 
 pub fn code_origin_x(a: App) -> u64 {
@@ -44,6 +49,7 @@ pub struct App {
     pub theme_name: str = "Ember Darkroom"
     pub palette: Palette = Palette {}
     pub custom_theme_dirs: Vec<str> = []
+    pub session_path: str = ""
     pub sidebar: Sidebar
     pub sidebar_focus: bool = false
     pub status: str = ""
@@ -119,6 +125,7 @@ pub fn App.focus_sidebar(mut a: App) needs { std.sys.Fs } {
     a.status = ""
     a.close_armed = false
     a.thumb_active = false
+    a.save_session()
 }
 
 pub fn App.focus_editor(mut a: App) {
@@ -142,6 +149,7 @@ pub fn App.toggle_sidebar_visible(mut a: App) needs { std.sys.Fs } {
         a.sidebar.visible = false
         a.sidebar_focus = false
         a.status = ""
+        a.save_session()
     } else {
         a.focus_sidebar()
     }
@@ -168,6 +176,7 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
             a.status = ""
             a.close_armed = false
             a.ensure_active_visible()
+            a.save_session()
             return true
         }
         i += 1
@@ -189,6 +198,7 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
         a.focus_sidebar()
         a.sidebar.scroll_into_view(code_view_h(a))
         a.status = "folder ${buffer_name_of(abs)} expanded"
+        a.save_session()
         return false
     }
     let text = ""
@@ -210,7 +220,27 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     a.close_armed = false
     a.ensure_active_visible()
     a.reveal_in_sidebar(abs)
+    a.save_session()
     true
+}
+
+/// Opens startup CLI/fallback files without ever synthesizing an untitled buffer.
+pub fn App.open_startup_targets(mut a: App, args: [str], restored: bool) needs { std.sys.Fs } {
+    if args.len() > 0 {
+        let _ = a.open_path(args[0])
+        return
+    }
+    if restored { return }
+    let design = std.path.join(a.sidebar.root, "DESIGN.md")
+    let docs_design = std.path.join(a.sidebar.root, "docs/DESIGN.md")
+    let readme = std.path.join(a.sidebar.root, "README.md")
+    if std.sys.Fs.exists(design) catch { std.sys.IoError { .. } => false } {
+        let _ = a.open_path(design)
+    } else if std.sys.Fs.exists(docs_design) catch { std.sys.IoError { .. } => false } {
+        let _ = a.open_path(docs_design)
+    } else if std.sys.Fs.exists(readme) catch { std.sys.IoError { .. } => false } {
+        let _ = a.open_path(readme)
+    }
 }
 
 priv fn buffer_name_of(path: str) -> str {
@@ -224,18 +254,6 @@ pub fn App.ensure_active_visible(mut a: App) {
     if a.buffers.is_empty() { return }
     if a.active >= a.buffers.len() { a.active = a.buffers.len() - 1 }
     a.buffers[a.active].ensure_visible(code_view_w(a), code_view_h(a))
-}
-
-pub fn App.new_untitled(mut a: App) {
-    let name = "untitled-${a.untitled_seq}.blood"
-    a.untitled_seq += 1
-    let path = std.path.join(a.sidebar.root, name)
-    let b = Buffer.new(path, "")
-    a.buffers.push(move b)
-    a.active = a.buffers.len() - 1
-    a.sidebar_focus = false
-    a.status = "new buffer ${name}"
-    a.close_armed = false
 }
 
 pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
@@ -258,29 +276,39 @@ pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
     }
 }
 
-pub fn App.close_active(mut a: App) {
+pub fn App.close_active(mut a: App) needs { std.sys.Fs } {
     if a.buffers.is_empty() { return }
-    let i = a.active
-    if a.buffers[i].is_dirty() && !a.close_armed {
+    a.close_buffer_at(a.active)
+}
+
+pub fn App.close_buffer_at(mut a: App, idx: u64) needs { std.sys.Fs } {
+    if idx >= a.buffers.len() { return }
+    if a.buffers[idx].is_dirty() && !(a.close_armed && a.active == idx) {
+        a.active = idx
+        a.sidebar_focus = false
         a.close_armed = true
-        let nm = a.buffers[i].display_name()
-        a.status = "${nm} unsaved — Ctrl+W again to discard, Ctrl+S to save"
+        let nm = a.buffers[idx].display_name()
+        a.status = "${nm} unsaved — Ctrl+W or close button again to discard, Ctrl+S to save"
+        a.ensure_active_visible()
+        a.save_session()
         return
     }
-    let _ = a.buffers.remove(i) catch { std.NotFound { .. } => return }
+    let _ = a.buffers.remove(idx) catch { std.NotFound { .. } => return }
     a.close_armed = false
     a.quit_armed = false
     if a.buffers.is_empty() {
-        a.new_untitled()
+        a.active = 0
         a.status = "buffer closed"
     } else {
+        if idx < a.active { a.active -= 1 }
         if a.active >= a.buffers.len() { a.active = a.buffers.len() - 1 }
         a.status = ""
         a.ensure_active_visible()
     }
+    a.save_session()
 }
 
-pub fn App.switch_by(mut a: App, delta: i64) {
+pub fn App.switch_by(mut a: App, delta: i64) needs { std.sys.Fs } {
     let n = a.buffers.len()
     if n == 0 { return }
     let nn = n.to_i64()
@@ -292,6 +320,7 @@ pub fn App.switch_by(mut a: App, delta: i64) {
     a.close_armed = false
     a.thumb_active = false
     a.ensure_active_visible()
+    a.save_session()
 }
 
 pub fn App.request_quit(mut a: App) -> bool {
@@ -624,6 +653,7 @@ priv fn commit_side_prompt(mut a: App) needs { std.sys.Fs } {
         }
         a.sidebar.rebuild()
         a.status = "renamed to ${name}"
+        a.save_session()
     }
 }
 
@@ -789,6 +819,7 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
             a.active = idx
             a.sidebar_focus = false
             a.ensure_active_visible()
+            a.save_session()
         }
         return false
     }
@@ -1344,6 +1375,7 @@ priv fn handle_sidebar_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: 
                 a.sidebar.collapse_or_parent()
             }
             a.sidebar.scroll_into_view(vh)
+            a.save_session()
         }
         return false
     }
@@ -1374,6 +1406,7 @@ pub fn App.activate_sidebar_selection(mut a: App) needs { std.sys.Fs } {
             if is_dir {
                 a.sidebar.toggle_dir(path)
                 a.sidebar.scroll_into_view(code_view_h(a))
+                a.save_session()
             } else {
                 a.sidebar.filter = ""
                 let _ = a.open_path(path)
@@ -1465,15 +1498,22 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
         let px: u64 = ex + 8
         let k: u64 = 0
         while k < a.buffers.len() {
-            let b = a.buffers[k]
-            let w = std.text.str_width(b.display_name())
-            let pw = trail_pill_width(w, b.dirty_cache)
+            let nm = a.buffers[k].display_name()
+            let dirty = a.buffers[k].dirty_cache
+            let w = std.text.str_width(nm)
+            let pw = trail_pill_width(w, dirty)
             if x >= px && x < px + pw {
+                let close_x = trail_pill_close_x(px, w, dirty)
+                if x >= close_x {
+                    a.close_buffer_at(k)
+                    return
+                }
                 a.active = k
                 a.sidebar_focus = false
                 a.close_armed = false
                 a.status = ""
                 a.ensure_active_visible()
+                a.save_session()
                 return
             }
             px += pw
@@ -1506,6 +1546,7 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
                 if r_is_dir {
                     a.sidebar.toggle_dir(r_path)
                     a.sidebar.scroll_into_view(vh)
+                    a.save_session()
                 } else {
                     a.sidebar.filter = ""
                     let _ = a.open_path(r_path)

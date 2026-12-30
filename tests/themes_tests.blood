@@ -1,5 +1,17 @@
 namespace gruv
 
+priv fn new_scratch_theme(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
 test "built-in theme registry keeps Ember default and has unique themes" {
     let themes = builtin_themes()
     assert themes.len() >= 30
@@ -44,7 +56,7 @@ test "built-in theme registry keeps Ember default and has unique themes" {
 test "command palette selects a theme and painting follows its palette" {
     provide { std.sys.SystemFs } {
         let app = App.new("/tmp")
-        app.new_untitled()
+        new_scratch_theme(mut app)
         app.buffers[0].insert_text("fn demo() {}\n")
         app.buffers[0].set_caret(0, false)
         app.cols = 120

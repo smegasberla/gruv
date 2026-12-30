@@ -1,9 +1,21 @@
 namespace gruv
 
+priv fn new_scratch_feature(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
 test "command palette opens via F1 Ctrl+Shift+P Alt+X filters and runs commands" {
     provide { std.sys.SystemFs } {
         let app = App.new("/tmp")
-        app.new_untitled()
+        new_scratch_feature(mut app)
 
         let _ = app.handle_key(fkey(1), 0, terminal.KEY_PRESS)
         assert app.cmd_open
@@ -43,7 +55,7 @@ test "command palette mouse click executes scrolled row and outside click closes
         let app = App.new("/tmp")
         app.cols = 120
         app.rows = 36
-        app.new_untitled()
+        new_scratch_feature(mut app)
         app.open_command_palette()
         let g = palette_box_geom(app.cols, app.rows)
         let found_idx: i64 = -1
@@ -281,7 +293,7 @@ test "Ctrl+N from code focus prompts for real file name and never creates untitl
         let app = App.new(root)
         app.cols = 140
         app.rows = 40
-        app.new_untitled()
+        new_scratch_feature(mut app)
         app.sidebar.visible = false
         app.sidebar_focus = false
         app.focus_editor()

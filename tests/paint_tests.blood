@@ -1,5 +1,17 @@
 namespace gruv
 
+priv fn new_scratch_paint(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
 priv fn grid_row(g: terminal.Grid, row: u64) -> str {
     let s = ""
     let c: u64 = 0
@@ -24,7 +36,7 @@ test "headless frame paints sidebar, trail, spine, code, and ribbon" {
     let app = App.new(root)
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         app.sidebar.rebuild()
-        app.new_untitled()
+        new_scratch_paint(mut app)
         app.buffers[0].insert_text("fn hello(name: str) {\n  print(name)\n}\n")
         app.buffers[0].set_caret(2, false)
         app.cols = 140
@@ -38,8 +50,13 @@ test "headless frame paints sidebar, trail, spine, code, and ribbon" {
         assert grid_contains(g, "files")
         assert grid_contains(g, "EXPLORER")
         assert grid_contains(g, "untitled-1.blood")
+        assert grid_contains(g, "×")
         assert grid_contains(g, "fn hello(name: str) {")
         assert grid_contains(g, "print(name)")
+
+        let pill_x = editor_origin_x(app) + 8
+        let pill_close = trail_pill_close_x(pill_x, std.text.str_width(app.buffers[0].display_name()), app.buffers[0].dirty_cache)
+        assert terminal.cell_text(g, pill_close, 0) == "×"
 
         let code_x = code_origin_x(app)
         assert terminal.cell_text(g, code_x, 2) == "f"
@@ -59,7 +76,7 @@ test "headless frame paints sidebar, trail, spine, code, and ribbon" {
 test "selection paints selection_bg and sidebar focus renders filter line" {
     let root = "."
     let app = App.new(root)
-    app.new_untitled()
+    new_scratch_paint(mut app)
     app.buffers[0].insert_text("select me please")
     app.buffers[0].anchor = 0
     app.buffers[0].caret = 6
@@ -85,7 +102,7 @@ test "selection paints selection_bg and sidebar focus renders filter line" {
 test "find bar, match highlight, lens overlay, and thumb ghost corners paint" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
     let app = App.new(".")
-    app.new_untitled()
+    new_scratch_paint(mut app)
     app.buffers[0].insert_text("let value = call(foo, foo + 1)\n")
     app.cols = 120
     app.rows = 36

@@ -1,12 +1,24 @@
 namespace gruv
 
+priv fn new_scratch_autoclose(mut a: App) {
+    let name = "untitled-${a.untitled_seq}.blood"
+    a.untitled_seq += 1
+    let path = std.path.join(a.sidebar.root, name)
+    let b = Buffer.new(path, "")
+    a.buffers.push(move b)
+    a.active = a.buffers.len() - 1
+    a.sidebar_focus = false
+    a.status = "new buffer ${name}"
+    a.close_armed = false
+}
+
 priv fn type_char(mut a: App, ch: u32) {
     let _ = insert_code_scalar(mut a.buffers[a.active], ch)
 }
 
 test "autoclose bracket pair and backspace pair" {
     let a = App.new("/tmp")
-    a.new_untitled()
+    new_scratch_autoclose(mut a)
     type_char(mut a, '(')
     assert a.buffers[0].doc.to_str() == "()"
     assert a.buffers[0].caret == 1
@@ -22,7 +34,7 @@ test "autoclose bracket pair and backspace pair" {
 
 test "autoclose wraps selection and newline between braces" {
     let a = App.new("/tmp")
-    a.new_untitled()
+    new_scratch_autoclose(mut a)
     a.buffers[0].insert_text("foo")
     a.buffers[0].set_caret(0, false)
     a.buffers[0].set_caret(3, true)
@@ -31,7 +43,7 @@ test "autoclose wraps selection and newline between braces" {
     assert a.buffers[0].sel_start() == 1 && a.buffers[0].sel_end() == 4
 
     let b = App.new("/tmp")
-    b.new_untitled()
+    new_scratch_autoclose(mut b)
     type_char(mut b, '{')
     autoclose_newline(mut b.buffers[0])
     assert b.buffers[0].doc.to_str() == "{\n  \n}"
