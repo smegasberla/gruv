@@ -8,18 +8,62 @@ priv struct SessionMeta {
     initialized: bool = false
     next_id: u64 = 100
     init_id: u64 = 0
+    server_name: str = ""
+    server_version: str = ""
+    server_languages: Vec<str> = []
     open_hashes: Map<str, u64> = Map.new()
     versions: Map<str, u64> = Map.new()
     pending_comp: u64 = 0
     pending_hover: u64 = 0
     pending_def: u64 = 0
+    pending_comp_resolve: u64 = 0
+    pending_pull: u64 = 0
+    pending_pull_path: str = ""
+    pending_pull_hash: u64 = 0
     pending_sem: u64 = 0
     pending_sem_path: str = ""
     pending_sem_hash: u64 = 0
+    pending_kinds: Map<u64, str> = Map.new()
+    pending_paths: Map<u64, str> = Map.new()
     sem_supported: bool = false
     sem_legend: Vec<str> = []
     sem_encoding: str = "utf-16"
     sem_last_hash: Map<str, u64> = Map.new()
+    pull_last_hash: Map<str, u64> = Map.new()
+    workspace_diag_requested: bool = false
+    completion_support: bool = false
+    completion_resolve: bool = false
+    comp_triggers: str = ""
+    hover_support: bool = false
+    definition_support: bool = false
+    type_def_support: bool = false
+    impl_support: bool = false
+    refs_support: bool = false
+    highlight_support: bool = false
+    signature_support: bool = false
+    doc_symbol_support: bool = false
+    work_symbol_support: bool = false
+    folding_support: bool = false
+    selection_support: bool = false
+    link_support: bool = false
+    link_resolve: bool = false
+    code_lens_support: bool = false
+    code_lens_resolve: bool = false
+    code_action_support: bool = false
+    code_action_resolve: bool = false
+    inline_value_support: bool = false
+    rename_support: bool = false
+    prepare_rename_support: bool = false
+    inlay_support: bool = false
+    inlay_resolve: bool = false
+    format_support: bool = false
+    range_format_support: bool = false
+    on_type_support: bool = false
+    on_type_triggers: str = ""
+    pull_diag_support: bool = false
+    workspace_diag_support: bool = false
+    save_support: bool = false
+    execute_commands: Vec<str> = []
 }
 
 pub linear struct LspClient {
@@ -29,6 +73,7 @@ pub linear struct LspClient {
     comp_path: str = ""
     comp_wait_manual: bool = false
     comp_after_init: bool = false
+    comp_resolve_label: str = ""
     hover_path: str = ""
 }
 
@@ -141,8 +186,9 @@ fn utf8_char_len(b0: u8) -> u64 {
     4
 }
 
-/// Converts byte offset in `text` to LSP `(line, utf16_character)` position.
-pub fn offset_to_lsp_pos(text: str, offset: u64) -> (u64, u64) {
+/// Converts byte offset in `text` to an LSP `(line, character)` position using the
+/// server-negotiated encoding (`utf-8`, `utf-16`, or `utf-32`).
+pub fn offset_to_lsp_pos_enc(text: str, offset: u64, encoding: str) -> (u64, u64) {
     let p = std.num.min<u64>(offset, text.len())
     let line: u64 = 0
     let col: u64 = 0
@@ -155,16 +201,21 @@ pub fn offset_to_lsp_pos(text: str, offset: u64) -> (u64, u64) {
             i += 1
         } else {
             let l = utf8_char_len(c)
-            let units: u64 = if l == 4 { 2 } else { 1 }
-            col += units
+            if encoding == "utf-8" {
+                col += l
+            } else if encoding == "utf-32" {
+                col += 1
+            } else {
+                col += if l == 4 { 2 } else { 1 }
+            }
             i += l
         }
     }
     (line, col)
 }
 
-/// Converts LSP `(line, utf16_character)` to byte offset in `text`.
-pub fn lsp_pos_to_offset(text: str, want_line: u64, want_char: u64) -> u64 {
+/// Converts LSP `(line, character)` to byte offset using the negotiated position encoding.
+pub fn lsp_pos_to_offset_enc(text: str, want_line: u64, want_char: u64, encoding: str) -> u64 {
     let n = text.len()
     let line: u64 = 0
     let i: u64 = 0
@@ -172,12 +223,22 @@ pub fn lsp_pos_to_offset(text: str, want_line: u64, want_char: u64) -> u64 {
         if text.byte(i) == '\n' { line += 1 }
         i += 1
     }
+    if encoding == "utf-8" {
+        let end_line = want_line + 1
+        let j0 = i
+        while i < n && line < end_line {
+            if text.byte(i) == '\n' { break }
+            i += 1
+        }
+        return std.num.min<u64>(j0 + want_char, i)
+    }
     let col: u64 = 0
     while i < n && col < want_char {
         let c = text.byte(i)
         if c == '\n' { break }
         let l = utf8_char_len(c)
-        let units: u64 = if l == 4 { 2 } else { 1 }
+        let units: u64 = if encoding == "utf-32" { 1 } else if l == 4 { 2 } else { 1 }
+        if col + units > want_char { break }
         col += units
         i += l
     }
@@ -294,7 +355,37 @@ fn hover_text_from(c: std.json.Cursor) -> str fails { std.json.Bad } {
     ""
 }
 
-fn parse_comp_items(res: std.json.Cursor) -> Vec<CompEntry> fails { std.json.Bad } {
+fn parse_comp_entry(item: std.json.Cursor, enc: str) -> Option<CompEntry> fails { std.json.Bad } {
+    let label = item.str_or("label", "")?
+    if label.is_empty() { return Option<CompEntry>.None }
+    let ins_work = item.str_or("insertText", "")?
+    if ins_work.is_empty() {
+        let te = item.get_field("textEdit")?
+        if te is .Some(t) { ins_work = t.str_or("newText", "")? }
+    }
+    let fmt = item.u64_or("insertTextFormat", 1)?
+    let ins1 = if fmt == 2 { clean_snippet_text(ins_work) } else { ins_work }
+    let ins = if ins1.is_empty() { label.clone() } else { ins1 }
+    let detail = item.str_or("detail", "")?
+    let kind = item.u64_or("kind", 1)?
+    let resolve_json = ""
+    if item.get_field("data")? is .Some(_) {
+        resolve_json = std.text.from_utf8_slice(item.raw()?) ?? ""
+    }
+    let additional_edits = ""
+    let ae_opt = item.get_field("additionalTextEdits")?
+    if ae_opt is .Some(ae) {
+        if ae.kind()? == std.json.Kind.Array {
+            additional_edits = std.text.from_utf8_slice(ae.raw()?) ?? ""
+        }
+    }
+    Option<CompEntry>.Some(CompEntry {
+        label: label, insert_text: ins, detail: detail, kind: kind,
+        resolve_json: resolve_json, additional_edits: additional_edits, encoding: enc.clone(),
+    })
+}
+
+fn parse_comp_items(res: std.json.Cursor, enc: str) -> Vec<CompEntry> fails { std.json.Bad } {
     let rk = res.kind()?
     let arr = if rk == std.json.Kind.Array { res } else { res.field("items")? }
     let out: Vec<CompEntry> = []
@@ -302,19 +393,10 @@ fn parse_comp_items(res: std.json.Cursor) -> Vec<CompEntry> fails { std.json.Bad
     loop {
         if out.len() >= 350 { break }
         let .Some(item) = it.next_elem()? else { break }
-        let label = item.str_or("label", "")?
-        if label.is_empty() { continue }
-        let ins_work = item.str_or("insertText", "")?
-        if ins_work.is_empty() {
-            let te = item.get_field("textEdit")?
-            if te is .Some(t) { ins_work = t.str_or("newText", "")? }
+        match parse_comp_entry(item, enc)? {
+            .Some(entry) => out.push(entry),
+            .None => (),
         }
-        let fmt = item.u64_or("insertTextFormat", 1)?
-        let ins1 = if fmt == 2 { clean_snippet_text(ins_work) } else { ins_work }
-        let ins = if ins1.is_empty() { label.clone() } else { ins1 }
-        let detail = item.str_or("detail", "")?
-        let kind = item.u64_or("kind", 1)?
-        out.push(CompEntry { label: label, insert_text: ins, detail: detail, kind: kind })
     }
     out
 }
@@ -368,31 +450,41 @@ fn did_change_buf(mut l: LspClient, idx: u64, path: str, text: str) {
     l.metas[idx].open_hashes.insert(path.clone(), text_hash_mod(text))
 }
 
-fn lsp_lang_id_for(key: str, path: str) -> str {
-    let p = ascii_lower_copy(path)
-    if key == "clangd" {
-        if p.ends_with(".c") || p.ends_with(".h") { return "c" }
-        return "cpp"
-    }
-    if key == "tsserver" { return lsp_spec_for_path(path).language_id }
-    lsp_spec_for_path(path).language_id
-}
-
 fn sync_session_docs(mut l: LspClient, idx: u64, a: App) {
     if !l.metas[idx].initialized { return }
     let skey = l.metas[idx].key.clone()
-    for b in a.buffers {
-        let sp = lsp_spec_for_path(b.path)
+    for bi in 0..a.buffers.len() {
+        let p = a.buffers[bi].path.clone()
+        let sp = a.spec_for_path(p)
         if sp.key != skey || skey.is_empty() { continue }
-        let p = b.path.clone()
-        let t = b.doc.to_str()
+        let t = a.buffers[bi].doc.to_str()
         let h = text_hash_mod(t)
         if !l.metas[idx].open_hashes.contains(p.clone()) {
-            let lid = lsp_lang_id_for(skey, p)
-            did_open_buf(mut l, idx, p, lid, t)
+            did_open_buf(mut l, idx, p, sp.language_id, t)
         } else {
             let prev = l.metas[idx].open_hashes.get(p.clone()) ?? 0u64
             if prev != h { did_change_buf(mut l, idx, p, t) }
+        }
+    }
+    let keys = l.metas[idx].open_hashes.keys()
+    for p in keys {
+        let still = false
+        for bi in 0..a.buffers.len() {
+            if a.buffers[bi].path == p {
+                let sp = a.spec_for_path(a.buffers[bi].path)
+                if sp.key == skey { still = true }
+                break
+            }
+        }
+        if !still {
+            let uri = uri_for_path(p)
+            let uq = json_quote(uri)
+            let params = "{\"textDocument\":{\"uri\":${uq}}}"
+            send_note(mut l, idx, "textDocument/didClose", params)
+            let _ = l.metas[idx].open_hashes.remove(p.clone())
+            let _ = l.metas[idx].versions.remove(p.clone())
+            let _ = l.metas[idx].sem_last_hash.remove(p.clone())
+            let _ = l.metas[idx].pull_last_hash.remove(p.clone())
         }
     }
 }
@@ -402,7 +494,7 @@ fn maybe_request_semantic_tokens(mut l: LspClient, idx: u64, a: App) {
     if l.metas[idx].pending_sem != 0 { return }
     if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
     let b = a.buffers[a.active]
-    let sp = lsp_spec_for_path(b.path)
+    let sp = a.spec_for_path(b.path)
     if sp.key != l.metas[idx].key { return }
     let txt = b.doc.to_str()
     let h = text_hash_mod(txt)
@@ -449,6 +541,1159 @@ priv fn position_encoding_from_field(c: std.json.Cursor, key: str) -> str fails 
     ""
 }
 
+priv struct EditSpan {
+    start: u64 = 0
+    end: u64 = 0
+    new_text: str = ""
+}
+
+fn range_offsets(text: str, range: std.json.Cursor, encoding: str) -> (u64, u64) fails { std.json.Bad } {
+    let st = range.field("start")?
+    let en = range.field("end")?
+    let sl = st.u64_or("line", 0)?
+    let sc = st.u64_or("character", 0)?
+    let el = en.u64_or("line", sl)?
+    let ec = en.u64_or("character", sc)?
+    let s = lsp_pos_to_offset_enc(text, sl, sc, encoding)
+    let e = lsp_pos_to_offset_enc(text, el, ec, encoding)
+    if e < s { return (s, s) }
+    (s, e)
+}
+
+fn parse_edit_spans(arr: std.json.Cursor, text: str, encoding: str) -> Vec<EditSpan> fails { std.json.Bad } {
+    let out: Vec<EditSpan> = []
+    let it = arr
+    loop {
+        let .Some(ed) = it.next_elem()? else { break }
+        let rng = ed.get_field("range")?
+        if rng is .Some(r) {
+            let (s, e) = range_offsets(text, r, encoding)?
+            let nt = ed.str_or("newText", "")?
+            out.push(EditSpan { start: s, end: e, new_text: nt })
+        }
+    }
+    out
+}
+
+fn sort_spans_desc(spans: Vec<EditSpan>) -> Vec<EditSpan> {
+    let mut_spans = spans.clone()
+    let i: u64 = 1
+    while i < mut_spans.len() {
+        let j = i
+        while j > 0 && mut_spans[j].start > mut_spans[j - 1].start {
+            mut_spans.swap(j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+    move mut_spans
+}
+
+fn sort_spans_asc(spans: Vec<EditSpan>) -> Vec<EditSpan> {
+    let mut_spans = spans.clone()
+    let i: u64 = 1
+    while i < mut_spans.len() {
+        let j = i
+        while j > 0 && mut_spans[j].start < mut_spans[j - 1].start {
+            mut_spans.swap(j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+    move mut_spans
+}
+
+fn apply_spans_buffer(mut a: App, bi: u64, spans: Vec<EditSpan>) {
+    if bi >= a.buffers.len() { return }
+    let old_caret = a.buffers[bi].caret
+    let mut_spans = sort_spans_desc(spans)
+    for i in 0..mut_spans.len() {
+        let s = mut_spans[i].start
+        let e = mut_spans[i].end
+        let nt = mut_spans[i].new_text.clone()
+        let nl = nt.len()
+        let _ = a.buffers[bi].replace_span(s, e, nt, s + nl, s + nl)
+    }
+    let n = a.buffers[bi].doc.len()
+    let caret = std.num.min<u64>(old_caret, n)
+    a.buffers[bi].set_caret(caret, false)
+}
+
+fn apply_spans_file(path: str, text: str, spans: Vec<EditSpan>) -> bool needs { std.sys.Fs } {
+    let mut_spans = sort_spans_asc(spans)
+    let out = ""
+    let pos: u64 = 0
+    let n = text.len()
+    for i in 0..mut_spans.len() {
+        let s = std.num.min<u64>(mut_spans[i].start, n)
+        let e = std.num.min<u64>(mut_spans[i].end, n)
+        if s < pos { continue }
+        if s > pos { out.push(text[pos..s]) }
+        out.push(mut_spans[i].new_text)
+        pos = if e >= s { e } else { s }
+    }
+    if pos < n { out.push(text[pos..n]) }
+    match (try std.sys.Fs.write(path, std.bytes.of_str(out))) {
+        .Ok(_) => return true,
+        .Err(_) => return false,
+    }
+}
+
+fn find_buffer_index(a: App, path: str) -> i64 {
+    for i in 0..a.buffers.len() {
+        if a.buffers[i].path == path { return i.to_i64() }
+    }
+    -1i64
+}
+
+fn apply_text_edits_inner(mut a: App, path: str, arr: std.json.Cursor, encoding: str) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
+    let bi = find_buffer_index(a, path)
+    if bi >= 0 {
+        let text = a.buffers[bi.to_u64()].doc.to_str()
+        let spans = parse_edit_spans(arr, text, encoding)?
+        if spans.len() == 0 { return false }
+        apply_spans_buffer(mut a, bi.to_u64(), spans)
+        a.ensure_active_visible()
+        return true
+    }
+    let opt_text: Option<str> = try std.sys.Fs.read_text(path)
+    if opt_text is .Some(text) {
+        let spans = parse_edit_spans(arr, text, encoding)?
+        if spans.len() == 0 { return false }
+        return apply_spans_file(path, text, spans)
+    }
+    false
+}
+
+pub fn apply_text_edits_raw(mut a: App, path: str, raw: str, encoding: str) -> bool needs { std.sys.Fs } {
+    let bytes: [u8] = raw
+    let arr = std.json.Cursor.new(bytes)
+    let res: bool = try {
+        apply_text_edits_inner(mut a, path, arr, encoding)?
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    res
+}
+
+fn apply_workspace_edit_inner(mut a: App, raw: str, encoding: str) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
+    let bytes: [u8] = raw
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? != std.json.Kind.Object { return false }
+    let any = false
+    let ch_opt = c.get_field("changes")?
+    if ch_opt is .Some(ch) {
+        let it = ch
+        loop {
+            let .Some(f) = it.next_field()? else { break }
+            let uri = f.key_str()?
+            let path = path_from_uri(uri)
+            if apply_text_edits_inner(mut a, path, f.value, encoding)? { any = true }
+        }
+    }
+    let dc_opt = c.get_field("documentChanges")?
+    if dc_opt is .Some(dc) {
+        if dc.kind()? == std.json.Kind.Array {
+            let it = dc
+            loop {
+                let .Some(change) = it.next_elem()? else { break }
+                if change.kind()? != std.json.Kind.Object { continue }
+                let td_opt = change.get_field("textDocument")?
+                if td_opt is .Some(td) {
+                    let uri = td.str_or("uri", "")?
+                    if uri.is_empty() { continue }
+                    let edits_opt = change.get_field("edits")?
+                    if edits_opt is .Some(edits) {
+                        let path = path_from_uri(uri)
+                        if apply_text_edits_inner(mut a, path, edits, encoding)? { any = true }
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
+pub fn apply_workspace_edit_raw(mut a: App, raw: str, encoding: str) -> bool needs { std.sys.Fs } {
+    let res: bool = try {
+        apply_workspace_edit_inner(mut a, raw, encoding)?
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    res
+}
+
+fn diag_from_cursor(d: std.json.Cursor) -> DiagEntry fails { std.json.Bad } {
+    let rng = d.field("range")?
+    let st = rng.field("start")?
+    let en = rng.field("end")?
+    let line = st.u64_or("line", 0)?
+    let col = st.u64_or("character", 0)?
+    let eline = en.u64_or("line", line)?
+    let ecol = en.u64_or("character", col)?
+    let msg = d.str_or("message", "")?
+    let sev = d.u64_or("severity", 1)?
+    let code_json = ""
+    let code_opt = d.get_field("code")?
+    if code_opt is .Some(code) { code_json = (std.text.from_utf8_slice(code.raw()?) ?? "").trim() }
+    DiagEntry {
+        line: line, col: col, end_line: eline, end_col: if ecol > col { ecol } else { col + 1 },
+        code_json: code_json, message: msg, severity: sev,
+    }
+}
+
+fn parse_diags(arr: std.json.Cursor) -> Vec<DiagEntry> fails { std.json.Bad } {
+    let diags: Vec<DiagEntry> = []
+    let it = arr
+    loop {
+        if diags.len() >= 500 { break }
+        let .Some(d) = it.next_elem()? else { break }
+        let parsed: Option<DiagEntry> = try {
+            .Some(diag_from_cursor(d)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        if parsed is .Some(de) { diags.push(move de) }
+    }
+    diags
+}
+
+fn apply_command_result(mut a: App, res: std.json.Cursor, path: str, encoding: str) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
+    let k = res.kind()?
+    if k == std.json.Kind.Array {
+        let raw = std.text.from_utf8_slice(res.raw()?) ?? ""
+        if raw == "[]" { return false }
+        return apply_text_edits_raw(mut a, path, raw, encoding)
+    }
+    if k == std.json.Kind.Object {
+        let raw = std.text.from_utf8_slice(res.raw()?) ?? ""
+        return apply_workspace_edit_raw(mut a, raw, encoding)
+    }
+    true
+}
+
+fn bool_or_object_provider(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let f = c.get_field(key)?
+    if f is .Some(v) {
+        if v.kind()? == std.json.Kind.Bool { return v.as_bool()? }
+        if v.kind()? == std.json.Kind.Object { return true }
+    }
+    false
+}
+
+fn cap_object_resolve(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let f = c.get_field(key)?
+    if f is .Some(v) {
+        if v.kind()? == std.json.Kind.Object {
+            return v.bool_or("resolveProvider", false)?
+        }
+    }
+    false
+}
+
+fn symbol_kind_name(k: u64) -> str {
+    if k == 5 { return "class" }
+    if k == 6 { return "method" }
+    if k == 8 { return "field" }
+    if k == 10 { return "enum" }
+    if k == 12 { return "function" }
+    if k == 13 { return "variable" }
+    if k == 14 { return "constant" }
+    if k == 22 { return "enum member" }
+    if k == 23 { return "struct" }
+    if k == 26 { return "type parameter" }
+    "symbol"
+}
+
+fn parse_symbol_rows(elem: std.json.Cursor, enc: str, prefix: str, mut out: Vec<LspRow>) fails { std.json.Bad } {
+    let name = elem.str_or("name", "")?
+    if name.is_empty() { return }
+    let kind = elem.u64_or("kind", 0)?
+    let detail = elem.str_or("detail", "")?
+    let title = if !prefix.is_empty() { "${prefix}.${name}" } else { name.clone() }
+    let path = ""
+    let line: u64 = 0
+    let col: u64 = 0
+    let sr_opt = elem.get_field("selectionRange")?
+    if sr_opt is .Some(sr) {
+        let st = sr.field("start")?
+        line = st.u64_or("line", 0)?
+        col = st.u64_or("character", 0)?
+    } else {
+        let rng_opt = elem.get_field("range")?
+        if rng_opt is .Some(rng) {
+            let st = rng.field("start")?
+            line = st.u64_or("line", 0)?
+            col = st.u64_or("character", 0)?
+        } else {
+            let loc_opt = elem.get_field("location")?
+            if loc_opt is .Some(loc) {
+                path = path_from_uri(loc.str_or("uri", "")?)
+                let lr = loc.field("range")?
+                let st = lr.field("start")?
+                line = st.u64_or("line", 0)?
+                col = st.u64_or("character", 0)?
+            }
+        }
+    }
+    out.push(LspRow {
+        title: title.clone(),
+        detail: if !detail.is_empty() { "${symbol_kind_name(kind)} · ${detail}" } else { symbol_kind_name(kind) },
+        path: path.clone(), line: line, col: col, encoding: enc.clone(), action: "goto", payload: "", command_json: "",
+    })
+    let ch_opt = elem.get_field("children")?
+    if ch_opt is .Some(ch) {
+        if ch.kind()? == std.json.Kind.Array {
+            let it = ch
+            loop {
+                let .Some(child) = it.next_elem()? else { break }
+                parse_symbol_rows(child, enc, title, mut out)?
+            }
+        }
+    }
+}
+
+fn location_rows(res: std.json.Cursor, enc: str) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    let is_arr = res.kind()? == std.json.Kind.Array
+    let it = res
+    let count: u64 = if is_arr { 0 } else { 1 }
+    let i: u64 = 0
+    loop {
+        if is_arr {
+            let .Some(loc) = it.next_elem()? else { break }
+            append_location_row(loc, enc, mut out)?
+        } else if i < count {
+            append_location_row(res, enc, mut out)?
+        } else { break }
+        i += 1
+    }
+    out
+}
+
+fn append_location_row(loc: std.json.Cursor, enc: str, mut out: Vec<LspRow>) fails { std.json.Bad } {
+    if loc.kind()? == std.json.Kind.Null { return }
+    let u1 = loc.str_or("uri", "")?
+    let u2 = loc.str_or("targetUri", "")?
+    let uri = if !u1.is_empty() { u1 } else { u2 }
+    if uri.is_empty() { return }
+    let path = path_from_uri(uri)
+    let r_opt = loc.get_field("range")?
+    let tr_opt = loc.get_field("targetSelectionRange")?
+    let rng_cur = if r_opt is .Some(r) { r } else if tr_opt is .Some(t) { t } else { return }
+    let st = rng_cur.field("start")?
+    let line = st.u64_or("line", 0)?
+    let col = st.u64_or("character", 0)?
+    let name = loc.str_or("name", "")?
+    let detail = if name.is_empty() { "${path}:${line + 1}:${col + 1}" } else { name.clone() }
+    out.push(LspRow { title: detail.clone(), detail: "${path}:${line + 1}:${col + 1}", path: path.clone(), line: line, col: col, encoding: enc.clone(), action: "goto", payload: "", command_json: "" })
+}
+
+fn parse_server_languages(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let lf = c.get_field("languages")?
+    if lf is .Some(la) {
+        if la.kind()? == std.json.Kind.Array {
+            let it = la
+            loop {
+                let .Some(el) = it.next_elem()? else { break }
+                if el.kind()? == std.json.Kind.Str {
+                    let s = el.as_str()?
+                    if !s.is_empty() { out.push(s) }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_capabilities(mut l: LspClient, idx: u64, res: std.json.Cursor) fails { std.json.Bad } {
+    let top_enc = position_encoding_from_field(res, "positionEncoding")?
+    if !top_enc.is_empty() { l.metas[idx].sem_encoding = top_enc }
+    let si_opt = res.get_field("serverInfo")?
+    if si_opt is .Some(si) {
+        l.metas[idx].server_name = si.str_or("name", "")?
+        l.metas[idx].server_version = si.str_or("version", "")?
+        l.metas[idx].server_languages = parse_server_languages(si)?
+    }
+    let caps_opt = res.get_field("capabilities")?
+    if caps_opt is .None { return }
+    if caps_opt is .Some(cap) {
+    let cap_enc = position_encoding_from_field(cap, "positionEncoding")?
+    if !cap_enc.is_empty() { l.metas[idx].sem_encoding = cap_enc }
+    l.metas[idx].completion_support = bool_or_object_provider(cap, "completionProvider")?
+    l.metas[idx].completion_resolve = cap_object_resolve(cap, "completionProvider")?
+    if cap.get_field("completionProvider")? is .Some(cp) {
+        if cp.kind()? == std.json.Kind.Object {
+            let tc_opt = cp.get_field("triggerCharacters")?
+            if tc_opt is .Some(tc) {
+                if tc.kind()? == std.json.Kind.Array {
+                    let it = tc
+                    loop {
+                        let .Some(el) = it.next_elem()? else { break }
+                        if el.kind()? == std.json.Kind.Str {
+                            let s = el.as_str()?
+                            if !s.is_empty() { l.metas[idx].comp_triggers.push(s) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    l.metas[idx].hover_support = bool_or_object_provider(cap, "hoverProvider")?
+    l.metas[idx].definition_support = bool_or_object_provider(cap, "definitionProvider")?
+    l.metas[idx].type_def_support = bool_or_object_provider(cap, "typeDefinitionProvider")?
+    l.metas[idx].impl_support = bool_or_object_provider(cap, "implementationProvider")?
+    l.metas[idx].refs_support = bool_or_object_provider(cap, "referencesProvider")?
+    l.metas[idx].highlight_support = bool_or_object_provider(cap, "documentHighlightProvider")?
+    l.metas[idx].signature_support = bool_or_object_provider(cap, "signatureHelpProvider")?
+    l.metas[idx].doc_symbol_support = bool_or_object_provider(cap, "documentSymbolProvider")?
+    l.metas[idx].work_symbol_support = bool_or_object_provider(cap, "workspaceSymbolProvider")?
+    l.metas[idx].folding_support = bool_or_object_provider(cap, "foldingRangeProvider")?
+    l.metas[idx].selection_support = bool_or_object_provider(cap, "selectionRangeProvider")?
+    l.metas[idx].link_support = bool_or_object_provider(cap, "documentLinkProvider")?
+    l.metas[idx].link_resolve = cap_object_resolve(cap, "documentLinkProvider")?
+    l.metas[idx].code_lens_support = bool_or_object_provider(cap, "codeLensProvider")?
+    l.metas[idx].code_lens_resolve = cap_object_resolve(cap, "codeLensProvider")?
+    l.metas[idx].code_action_support = bool_or_object_provider(cap, "codeActionProvider")?
+    l.metas[idx].code_action_resolve = cap_object_resolve(cap, "codeActionProvider")?
+    l.metas[idx].inlay_support = bool_or_object_provider(cap, "inlayHintProvider")?
+    l.metas[idx].inlay_resolve = cap_object_resolve(cap, "inlayHintProvider")?
+    l.metas[idx].inline_value_support = bool_or_object_provider(cap, "inlineValueProvider")?
+    l.metas[idx].format_support = bool_or_object_provider(cap, "documentFormattingProvider")?
+    l.metas[idx].range_format_support = bool_or_object_provider(cap, "documentRangeFormattingProvider")?
+
+    let rn_opt = cap.get_field("renameProvider")?
+    if rn_opt is .Some(rn) {
+        let rk = rn.kind()?
+        if rk == std.json.Kind.Bool {
+            l.metas[idx].rename_support = rn.as_bool()?
+        } else if rk == std.json.Kind.Object {
+            l.metas[idx].rename_support = true
+            l.metas[idx].prepare_rename_support = rn.bool_or("prepareProvider", false)?
+        }
+    }
+
+    let sync_opt = cap.get_field("textDocumentSync")?
+    if sync_opt is .Some(sync) {
+        if sync.kind()? == std.json.Kind.Object {
+            l.metas[idx].save_support = sync.bool_or("save", false)?
+        }
+    }
+
+    let ot_opt = cap.get_field("documentOnTypeFormattingProvider")?
+    if ot_opt is .Some(ot) {
+        if ot.kind()? == std.json.Kind.Object {
+            l.metas[idx].on_type_support = true
+            let trig = ot.str_or("firstTriggerCharacter", "")?
+            let more_opt = ot.get_field("moreTriggerCharacter")?
+            if more_opt is .Some(more) {
+                if more.kind()? == std.json.Kind.Array {
+                    let it = more
+                    loop {
+                        let .Some(el) = it.next_elem()? else { break }
+                        if el.kind()? == std.json.Kind.Str {
+                            let s = el.as_str()?
+                            if !s.is_empty() { trig.push(s) }
+                        }
+                    }
+                }
+            }
+            l.metas[idx].on_type_triggers = trig
+        }
+    }
+
+    let dp_opt = cap.get_field("diagnosticProvider")?
+    if dp_opt is .Some(dp) {
+        if dp.kind()? == std.json.Kind.Object {
+            l.metas[idx].pull_diag_support = true
+            l.metas[idx].workspace_diag_support = dp.bool_or("workspaceDiagnostics", false)?
+        }
+    }
+
+    let ec_opt = cap.get_field("executeCommandProvider")?
+    if ec_opt is .Some(ec) {
+        if ec.kind()? == std.json.Kind.Object {
+            let cmd_opt = ec.get_field("commands")?
+            if cmd_opt is .Some(cmds) {
+                if cmds.kind()? == std.json.Kind.Array {
+                    let it = cmds
+                    loop {
+                        let .Some(el) = it.next_elem()? else { break }
+                        if el.kind()? == std.json.Kind.Str {
+                            let s = el.as_str()?
+                            if !s.is_empty() { l.metas[idx].execute_commands.push(s) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let stp = cap.get_field("semanticTokensProvider")?
+    if stp is .Some(sp) {
+        if sp.kind()? == std.json.Kind.Object {
+            if sp.get_field("full")? is .Some(fc) {
+                let is_bool = fc.kind()? == std.json.Kind.Bool
+                if !is_bool || fc.as_bool()? { l.metas[idx].sem_supported = true }
+            }
+            let leg = sp.get_field("legend")?
+            if leg is .Some(lc) {
+                let tt = lc.get_field("tokenTypes")?
+                if tt is .Some(tc) {
+                    let it = tc
+                    loop {
+                        let .Some(el) = it.next_elem()? else { break }
+                        if el.kind()? == std.json.Kind.Str {
+                            let nm = el.as_str()?
+                            if !nm.is_empty() { l.metas[idx].sem_legend.push(nm.clone()) }
+                        }
+                    }
+                }
+            }
+        } else if sp.kind()? == std.json.Kind.Bool && sp.as_bool()? {
+            l.metas[idx].sem_supported = true
+        }
+    }
+    if l.metas[idx].sem_legend.is_empty() { l.metas[idx].sem_supported = false }
+    }
+}
+
+fn parse_code_action_rows(res: std.json.Cursor, enc: str, path: str, resolve_provider: bool) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(act) = it.next_elem()? else { break }
+        let title = act.str_or("title", "")?
+        if title.is_empty() { continue }
+        let kind = act.str_or("kind", "")?
+        let edit_opt = act.get_field("edit")?
+        let cmd_opt = act.get_field("command")?
+        let action = ""
+        let payload = ""
+        let command_json = ""
+        if edit_opt is .Some(ed) {
+            action = "edit"
+            payload = std.text.from_utf8_slice(ed.raw()?) ?? ""
+            if cmd_opt is .Some(cmd) {
+                command_json = std.text.from_utf8_slice(cmd.raw()?) ?? ""
+            }
+        } else if cmd_opt is .Some(cmd) {
+            let cname = cmd.str_or("command", "")?
+            if !cname.is_empty() {
+                action = "command"
+                payload = std.text.from_utf8_slice(cmd.raw()?) ?? ""
+            } else if resolve_provider {
+                action = "code_action_resolve"
+                payload = std.text.from_utf8_slice(act.raw()?) ?? ""
+            }
+        } else if resolve_provider {
+            action = "code_action_resolve"
+            payload = std.text.from_utf8_slice(act.raw()?) ?? ""
+        }
+        out.push(LspRow {
+            title: title, detail: kind, path: path.clone(), line: 0, col: 0, encoding: enc.clone(),
+            action: action, payload: payload, command_json: command_json,
+        })
+    }
+    out
+}
+
+fn parse_signature_rows(res: std.json.Cursor) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Object { return out }
+    let active_signature = res.i64_or("activeSignature", 0)?
+    let active_parameter = res.i64_or("activeParameter", 0)?
+    let sigs_opt = res.get_field("signatures")?
+    if sigs_opt is .Some(sigs) {
+        if sigs.kind()? == std.json.Kind.Array {
+            let mut_sigs = sigs
+            loop {
+                let .Some(sig) = mut_sigs.next_elem()? else { break }
+                let label = sig.str_or("label", "")?
+                if label.is_empty() { continue }
+                let doc = ""
+                let doc_opt = sig.get_field("documentation")?
+                if doc_opt is .Some(d) { doc = hover_text_from(d)? }
+                let active_sig_note = if active_parameter >= 0 { "active param ${active_parameter + 1}" } else { "" }
+                let _ = active_sig_note
+                let detail = doc
+                out.push(LspRow {
+                    title: label, detail: detail, path: "", line: if active_signature < 0 { 0 } else { active_signature.to_u64() },
+                    col: 0, encoding: "utf-16", action: "", payload: "", command_json: "",
+                })
+            }
+        }
+    }
+    out
+}
+
+fn parse_folding_rows(res: std.json.Cursor, enc: str, path: str) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(r) = it.next_elem()? else { break }
+        let sl = r.u64_or("startLine", 0)?
+        let el = r.u64_or("endLine", sl)?
+        let kind = r.str_or("kind", "region")?
+        out.push(LspRow {
+            title: "lines ${sl + 1}–${el + 1}", detail: kind, path: path.clone(), line: sl, col: 0,
+            encoding: enc.clone(), action: "goto", payload: "", command_json: "",
+        })
+    }
+    out
+}
+
+fn parse_link_rows(res: std.json.Cursor, enc: str, path: str, resolve_provider: bool) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(l) = it.next_elem()? else { break }
+        let rng = l.field("range")?
+        let st = rng.field("start")?
+        let line = st.u64_or("line", 0)?
+        let col = st.u64_or("character", 0)?
+        let target = l.str_or("target", "")?
+        if target.is_empty() {
+            if resolve_provider {
+                let raw = std.text.from_utf8_slice(l.raw()?) ?? ""
+                out.push(LspRow {
+                    title: "unresolved link", detail: "${line + 1}:${col + 1}", path: path.clone(),
+                    line: line, col: col, encoding: enc.clone(), action: "document_link_resolve",
+                    payload: raw, command_json: "",
+                })
+            }
+            continue
+        }
+        let action = ""
+        let row_path = path.clone()
+        if target.starts_with("file://") {
+            action = "goto"
+            let tp = path_from_uri(target)
+            let row_target_path = tp
+            out.push(LspRow { title: target.clone(), detail: "${buffer_name_of_path(row_target_path)}:${line + 1}", path: row_target_path, line: 0, col: 0, encoding: enc.clone(), action: action, payload: "", command_json: "" })
+        } else {
+            out.push(LspRow { title: target.clone(), detail: "${line + 1}:${col + 1}", path: row_path, line: line, col: col, encoding: enc.clone(), action: "", payload: "", command_json: "" })
+        }
+    }
+    out
+}
+
+fn parse_code_lens_rows(res: std.json.Cursor, enc: str, path: str, resolve_provider: bool) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(l) = it.next_elem()? else { break }
+        let rng = l.field("range")?
+        let st = rng.field("start")?
+        let line = st.u64_or("line", 0)?
+        let col = st.u64_or("character", 0)?
+        let cmd_opt = l.get_field("command")?
+        let resolved_cmd = false
+        if cmd_opt is .Some(cmd) {
+            let title = cmd.str_or("title", "")?
+            let cname = cmd.str_or("command", "")?
+            if !cname.is_empty() {
+                resolved_cmd = true
+                let payload = std.text.from_utf8_slice(cmd.raw()?) ?? ""
+                out.push(LspRow {
+                    title: if title.is_empty() { cname.clone() } else { title }, detail: cname,
+                    path: path.clone(), line: line, col: col, encoding: enc.clone(), action: "command",
+                    payload: payload, command_json: "",
+                })
+            } else if resolve_provider {
+                resolved_cmd = true
+                let raw = std.text.from_utf8_slice(l.raw()?) ?? ""
+                out.push(LspRow {
+                    title: if title.is_empty() { "code lens" } else { title }, detail: "resolve",
+                    path: path.clone(), line: line, col: col, encoding: enc.clone(),
+                    action: "code_lens_resolve", payload: raw, command_json: "",
+                })
+            } else if !title.is_empty() {
+                resolved_cmd = true
+                out.push(LspRow {
+                    title: title, detail: "no command",
+                    path: path.clone(), line: line, col: col, encoding: enc.clone(),
+                    action: "", payload: "", command_json: "",
+                })
+            }
+        }
+        if !resolved_cmd {
+            let raw = std.text.from_utf8_slice(l.raw()?) ?? ""
+            out.push(LspRow {
+                title: "code lens", detail: if resolve_provider { "resolve" } else { "unresolved" },
+                path: path.clone(), line: line, col: col, encoding: enc.clone(),
+                action: if resolve_provider { "code_lens_resolve" } else { "" },
+                payload: if resolve_provider { raw } else { "" }, command_json: "",
+            })
+        }
+    }
+    out
+}
+
+fn parse_inlay_rows(res: std.json.Cursor, enc: str, path: str, resolve_provider: bool) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(h) = it.next_elem()? else { break }
+        let pos = h.field("position")?
+        let line = pos.u64_or("line", 0)?
+        let col = pos.u64_or("character", 0)?
+        let label_opt = h.get_field("label")?
+        let label = h.str_or("label", "")?
+        if label.is_empty() {
+            if !resolve_provider { continue }
+            let raw = std.text.from_utf8_slice(h.raw()?) ?? ""
+            out.push(LspRow {
+                title: "inlay hint", detail: "${line + 1}:${col + 1}", path: path.clone(), line: line, col: col,
+                encoding: enc.clone(), action: "inlay_resolve", payload: raw, command_json: "",
+            })
+            continue
+        }
+        let _ = label_opt
+        out.push(LspRow {
+            title: label, detail: "${line + 1}:${col + 1}", path: path.clone(), line: line, col: col,
+            encoding: enc.clone(), action: "goto", payload: "", command_json: "",
+        })
+    }
+    out
+}
+
+fn parse_highlight_rows(res: std.json.Cursor, enc: str, path: str) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(h) = it.next_elem()? else { break }
+        let rng = h.field("range")?
+        let st = rng.field("start")?
+        let line = st.u64_or("line", 0)?
+        let col = st.u64_or("character", 0)?
+        let kind = h.u64_or("kind", 0)?
+        let detail = if kind == 2 { "read" } else if kind == 3 { "write" } else { "text" }
+        out.push(LspRow {
+            title: "${line + 1}:${col + 1}", detail: detail, path: path.clone(), line: line, col: col,
+            encoding: enc.clone(), action: "goto", payload: "", command_json: "",
+        })
+    }
+    out
+}
+
+fn parse_inline_value_rows(res: std.json.Cursor, enc: str, path: str) -> Vec<LspRow> fails { std.json.Bad } {
+    let out: Vec<LspRow> = []
+    if res.kind()? != std.json.Kind.Array { return out }
+    let it = res
+    loop {
+        let .Some(h) = it.next_elem()? else { break }
+        let range_opt = h.get_field("range")?
+        if range_opt is .None { continue }
+        let rng = h.field("range")?
+        let st = rng.field("start")?
+        let line = st.u64_or("line", 0)?
+        let col = st.u64_or("character", 0)?
+        let label = if h.kind()? == std.json.Kind.Object {
+            let txt = h.str_or("text", "")?
+            if !txt.is_empty() { txt }
+            else {
+                let vn = h.str_or("variableName", "")?
+                if !vn.is_empty() { vn } else { h.str_or("expression", "")? }
+            }
+        } else { "" }
+        if label.is_empty() { continue }
+        out.push(LspRow {
+            title: label, detail: "${line + 1}:${col + 1}", path: path.clone(), line: line, col: col,
+            encoding: enc.clone(), action: "goto", payload: "", command_json: "",
+        })
+    }
+    out
+}
+
+fn collect_selection_ranges(node: std.json.Cursor, text: str, enc: str, mut out: Vec<(u64, u64)>) fails { std.json.Bad } {
+    let rng = node.field("range")?
+    let (s, e) = range_offsets(text, rng, enc)?
+    out.push((s, e))
+    let par_opt = node.get_field("parent")?
+    if par_opt is .Some(par) { collect_selection_ranges(par, text, enc, mut out)? }
+}
+
+fn apply_selection_range(mut a: App, res: std.json.Cursor, path: str, enc: str) -> bool fails { std.json.Bad } {
+    if res.kind()? != std.json.Kind.Array { return false }
+    let bi = find_buffer_index(a, path)
+    if bi < 0 { return false }
+    let bindex = bi.to_u64()
+    let text = a.buffers[bindex].doc.to_str()
+    let out: Vec<(u64, u64)> = []
+    let mut_res = res
+    loop {
+        let .Some(first) = mut_res.next_elem()? else { break }
+        collect_selection_ranges(first, text, enc, mut out)?
+        break
+    }
+    if out.len() == 0 { return false }
+    let cur_s = a.buffers[bindex].sel_start()
+    let cur_e = a.buffers[bindex].sel_end()
+    let best_i: i64 = -1
+    let best_len: u64 = std.u64.MAX
+    for i in 0..out.len() {
+        let s = out[i].0
+        let e = out[i].1
+        if s <= cur_s && e >= cur_e && (s < cur_s || e > cur_e) {
+            let len = e - s
+            if len < best_len { best_len = len; best_i = i.to_i64() }
+        }
+    }
+    if best_i < 0 {
+        a.status = "selection range already at outermost"
+        return false
+    }
+    let target = out[best_i.to_u64()]
+    let s = target.0
+    let e = target.1
+    a.buffers[bindex].set_caret(s, false)
+    a.buffers[bindex].set_caret(e, true)
+    a.ensure_active_visible()
+    true
+}
+
+pub fn buffer_name_of_path(path: str) -> str {
+    match (try std.path.file_name(path)) {
+        .Ok(n) => n,
+        .Err(_) => path.clone(),
+    }
+}
+
+struct LspTracked {
+    kind: str
+    path: str
+}
+
+fn send_tracked_req(mut l: LspClient, idx: u64, method: str, params: str, meta: LspTracked) -> u64 {
+    let id = send_req(mut l, idx, method, params)
+    let _ = l.metas[idx].pending_kinds.insert(id, meta.kind.clone())
+    let _ = l.metas[idx].pending_paths.insert(id, meta.path.clone())
+    id
+}
+
+fn clear_generic_pending(mut l: LspClient, idx: u64, id: u64) -> str {
+    let kind = l.metas[idx].pending_kinds.get(id) ?? ""
+    let _ = l.metas[idx].pending_kinds.remove(id)
+    let _ = l.metas[idx].pending_paths.remove(id)
+    kind
+}
+
+fn mark_resolve_consumed(mut a: App, label: str) {
+    for i in 0..a.comp_items.len() {
+        if a.comp_items[i].label == label { a.comp_items[i].resolve_json = "" }
+    }
+}
+
+fn handle_comp_resolve_response(mut l: LspClient, idx: u64, id: u64, c: std.json.Cursor, mut a: App) -> bool fails { std.json.Bad } {
+    if id == 0 || id != l.metas[idx].pending_comp_resolve { return false }
+    l.metas[idx].pending_comp_resolve = 0
+    let label = l.comp_resolve_label.clone()
+    l.comp_resolve_label = ""
+    if label.is_empty() { return false }
+    mark_resolve_consumed(mut a, label)
+    let enc = l.metas[idx].sem_encoding.clone()
+    let ro = c.get_field("result")?
+    if ro is .Some(res) {
+        if res.kind()? == std.json.Kind.Object {
+            let parsed = parse_comp_entry(res, enc)?
+            if parsed is .Some(entry) {
+                let detail = entry.detail.clone()
+                let doc = ""
+                let doc_opt = res.get_field("documentation")?
+                if doc_opt is .Some(d) { doc = hover_text_from(d)? }
+                let short_doc = doc[0..(doc.find("\n") ?? doc.len())]
+                let use_detail = if !detail.is_empty() { detail } else { short_doc }
+                let final_detail = if !use_detail.is_empty() { use_detail } else { entry.detail.clone() }
+                for i in 0..a.comp_items.len() {
+                    if a.comp_items[i].label == label {
+                        a.comp_items[i].insert_text = entry.insert_text.clone()
+                        a.comp_items[i].detail = final_detail.clone()
+                        a.comp_items[i].kind = entry.kind
+                        a.comp_items[i].additional_edits = entry.additional_edits.clone()
+                        a.comp_items[i].encoding = enc.clone()
+                        a.comp_items[i].resolve_json = ""
+                    }
+                }
+                for i in 0..a.comp_all.len() {
+                    if a.comp_all[i].label == label {
+                        a.comp_all[i].insert_text = entry.insert_text.clone()
+                        a.comp_all[i].detail = final_detail.clone()
+                        a.comp_all[i].kind = entry.kind
+                        a.comp_all[i].additional_edits = entry.additional_edits.clone()
+                        a.comp_all[i].encoding = enc.clone()
+                        a.comp_all[i].resolve_json = ""
+                    }
+                }
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn handle_pull_diag_response(mut l: LspClient, idx: u64, res: std.json.Cursor, path: str, mut a: App) -> bool fails { std.json.Bad } {
+    if res.kind()? != std.json.Kind.Object { return false }
+    let kind = res.str_or("kind", "")?
+    if kind == "full" {
+        let items_opt = res.get_field("items")?
+        if items_opt is .Some(items) {
+            let diags = parse_diags(items)?
+            a.diagnostics.insert(path.clone(), move diags)
+            return true
+        }
+    }
+    false
+}
+
+fn handle_workspace_diag_response(res: std.json.Cursor, mut a: App) -> bool fails { std.json.Bad } {
+    if res.kind()? != std.json.Kind.Object { return false }
+    let groups_opt = res.get_field("items")?
+    if groups_opt is .Some(groups) {
+        if groups.kind()? == std.json.Kind.Array {
+            let it = groups
+            loop {
+                let .Some(g) = it.next_elem()? else { break }
+                let uri = g.str_or("uri", "")?
+                if uri.is_empty() { continue }
+                let path = path_from_uri(uri)
+                let items_opt = g.get_field("items")?
+                if items_opt is .Some(items) {
+                    let diags = parse_diags(items)?
+                    a.diagnostics.insert(path, move diags)
+                }
+            }
+            a.status = "workspace diagnostics updated"
+            return true
+        }
+    }
+    false
+}
+
+fn apply_resolved_action(mut a: App, res: std.json.Cursor, req_path: str, enc: str) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
+    if res.kind()? != std.json.Kind.Object { return false }
+    let handled = false
+    let edit_opt = res.get_field("edit")?
+    if edit_opt is .Some(ed) {
+        let raw = std.text.from_utf8_slice(ed.raw()?) ?? ""
+        let _ = apply_workspace_edit_raw(mut a, raw, enc)
+        handled = true
+    }
+    let cmd_opt = res.get_field("command")?
+    if cmd_opt is .Some(cmd) {
+        let cname = cmd.str_or("command", "")?
+        if !cname.is_empty() {
+            let raw = std.text.from_utf8_slice(cmd.raw()?) ?? ""
+            a.lsp_execute_payload = raw
+            a.lsp_queue_request("execute_payload")
+            handled = true
+        }
+    }
+    let _ = req_path
+    handled
+}
+
+fn handle_feature_response(mut l: LspClient, idx: u64, kind: str, req_path: str, c: std.json.Cursor, mut a: App) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
+    let enc = l.metas[idx].sem_encoding.clone()
+    let ro = c.get_field("result")?
+    if ro is .None {
+        a.status = "LSP ${kind}: no result"
+        return false
+    }
+    if ro is .Some(res) {
+        if kind == "prepare_rename" {
+            if res.kind()? == std.json.Kind.Null {
+                a.status = "LSP rename not available at cursor"
+                return false
+            }
+            dispatch_lsp_request(mut l, idx, mut a, "rename_apply")
+            return false
+        }
+        if kind == "code_lens_resolve" {
+            if apply_resolved_action(mut a, res, req_path, enc)? {
+                a.status = "resolved code lens"
+                return true
+            }
+            let title = res.str_or("title", "")?
+            let cmd_opt = res.get_field("command")?
+            if cmd_opt is .Some(cmd) { title = cmd.str_or("title", "")? }
+            a.status = if title.is_empty() { "code lens resolved" } else { "code lens: ${title}" }
+            return false
+        }
+        if kind == "code_action_resolve" {
+            if apply_resolved_action(mut a, res, req_path, enc)? {
+                a.status = "applied resolved code action"
+                return true
+            }
+            a.status = "code action resolved without edits"
+            return false
+        }
+        if kind == "document_link_resolve" {
+            let target = res.str_or("target", "")?
+            if target.is_empty() {
+                a.status = "document link could not be resolved"
+                return false
+            }
+            if target.starts_with("file://") {
+                let tp = path_from_uri(target)
+                if a.open_path(tp) {
+                    a.status = "opened link target ${buffer_name_of_path(tp)}"
+                    return true
+                }
+            }
+            a.status = "link target: ${target}"
+            return false
+        }
+        if kind == "inlay_resolve" {
+            let label = res.str_or("label", "")?
+            let _ = req_path
+            a.status = if label.is_empty() { "inlay hint resolved" } else { "inlay hint: ${label}" }
+            return false
+        }
+        if kind == "inline_value" {
+            let rows = parse_inline_value_rows(res, enc, req_path)?
+            if rows.len() == 0 { a.status = "no inline values"; return true }
+            a.open_lsp_popup("inline values", rows)
+            return true
+        }
+        if kind == "format" || kind == "range_format" || kind == "on_type_format" {
+            if res.kind()? != std.json.Kind.Array { return false }
+            let raw = std.text.from_utf8_slice(res.raw()?) ?? ""
+            if raw == "[]" { return false }
+            let applied = apply_text_edits_raw(mut a, req_path, raw, enc)
+            if applied {
+                a.status = "LSP formatted document"
+                return true
+            }
+            return false
+        }
+        if kind == "selection_range" {
+            let ok = apply_selection_range(mut a, res, req_path, enc)?
+            return ok
+        }
+        if kind == "rename" {
+            if res.kind()? == std.json.Kind.Null {
+                a.status = "LSP rename not available at cursor"
+                return false
+            }
+            let raw = std.text.from_utf8_slice(res.raw()?) ?? ""
+            let applied = apply_workspace_edit_raw(mut a, raw, enc)
+            if applied {
+                a.status = "renamed symbol across workspace"
+                return true
+            }
+            a.status = "LSP rename produced no applicable edits"
+            return false
+        }
+        if kind == "execute_command" {
+            if res.kind()? == std.json.Kind.Null {
+                a.status = "server command returned no result"
+                return false
+            }
+            if res.kind()? == std.json.Kind.Bool {
+                let b = res.as_bool()?
+                if b { a.status = "server command executed" }
+                return b
+            }
+            let applied = apply_command_result(mut a, res, req_path, enc)?
+            if applied { a.status = "server command applied edits" }
+            else { a.status = "server command produced no edits" }
+            return applied
+        }
+        if kind == "pull_diag" {
+            let changed = handle_pull_diag_response(mut l, idx, res, req_path, mut a)?
+            if l.metas[idx].pending_pull != 0 { l.metas[idx].pending_pull = 0 }
+            return changed
+        }
+        if kind == "workspace_diagnostics" {
+            return handle_workspace_diag_response(res, mut a)?
+        }
+        if kind == "references" {
+            let rows = location_rows(res, enc)?
+            if rows.len() == 0 { a.status = "no references found"; return true }
+            a.open_lsp_popup("references", rows)
+            return true
+        }
+        if kind == "type_definition" || kind == "implementation" {
+            let rows = location_rows(res, enc)?
+            if rows.len() == 0 { a.status = "no ${kind} target found"; return true }
+            if rows.len() == 1 {
+                let title = if kind == "implementation" { "implementation" } else { "type definition" }
+                a.open_lsp_popup(title, rows)
+                a.activate_lsp_popup_row(0)
+                return true
+            }
+            let title = if kind == "implementation" { "implementations" } else { "type definitions" }
+            a.open_lsp_popup(title, rows)
+            return true
+        }
+        if kind == "document_symbol" || kind == "workspace_symbol" {
+            let rows: Vec<LspRow> = []
+            if res.kind()? == std.json.Kind.Array {
+                let it = res
+                loop {
+                    let .Some(el) = it.next_elem()? else { break }
+                    parse_symbol_rows(el, enc, "", mut rows)?
+                }
+            }
+            if rows.len() == 0 { a.status = "no symbols found"; return true }
+            let title = if kind == "workspace_symbol" { "workspace symbols" } else { "document symbols" }
+            a.open_lsp_popup(title, rows)
+            return true
+        }
+        if kind == "code_action" {
+            let rows = parse_code_action_rows(res, enc, req_path, l.metas[idx].code_action_resolve)?
+            if rows.len() == 0 { a.status = "no code actions available"; return true }
+            a.open_lsp_popup("code actions", rows)
+            return true
+        }
+        if kind == "signature" {
+            let rows = parse_signature_rows(res)?
+            if rows.len() == 0 { a.status = "no signature help available"; return true }
+            a.open_lsp_popup("signature help", rows)
+            return true
+        }
+        if kind == "document_highlight" {
+            let rows = parse_highlight_rows(res, enc, req_path)?
+            if rows.len() == 0 { a.status = "no occurrences found"; return true }
+            a.open_lsp_popup("document highlights", rows)
+            return true
+        }
+        if kind == "folding_range" {
+            let rows = parse_folding_rows(res, enc, req_path)?
+            if rows.len() == 0 { a.status = "no folding ranges"; return true }
+            a.open_lsp_popup("folding ranges", rows)
+            return true
+        }
+        if kind == "document_link" {
+            let rows = parse_link_rows(res, enc, req_path, l.metas[idx].link_resolve)?
+            if rows.len() == 0 { a.status = "no document links"; return true }
+            a.open_lsp_popup("document links", rows)
+            return true
+        }
+        if kind == "code_lens" {
+            let rows = parse_code_lens_rows(res, enc, req_path, l.metas[idx].code_lens_resolve)?
+            if rows.len() == 0 { a.status = "no code lenses"; return true }
+            a.open_lsp_popup("code lenses", rows)
+            return true
+        }
+        if kind == "inlay_hint" {
+            let rows = parse_inlay_rows(res, enc, req_path, l.metas[idx].inlay_resolve)?
+            if rows.len() == 0 { a.status = "no inlay hints"; return true }
+            a.open_lsp_popup("inlay hints", rows)
+            return true
+        }
+    }
+    false
+}
+
 fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
     let bb: [u8] = body_s
     let c = std.json.Cursor.new(bb)
@@ -456,15 +1701,27 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
     let id_present = c.get_field("id")?.is_some()
 
     if !method.is_empty() {
-        // Server-to-client request or notification.
         if id_present {
             let id_cur = c.field("id")?
             let id_raw = std.text.from_utf8_slice(id_cur.raw()?) ?? "0"
             let params = if c.get_field("params")?.is_some() { c.field("params")? } else { std.json.Cursor.new(b"{}") }
+            if method == "workspace/applyEdit" {
+                let applied = false
+                match params.get_field("edit")? {
+                    .Some(edit) => {
+                        let raw = std.text.from_utf8_slice(edit.raw()?) ?? ""
+                        let enc = l.metas[idx].sem_encoding.clone()
+                        applied = apply_workspace_edit_raw(mut a, raw, enc)
+                    },
+                    .None => (),
+                }
+                if applied { a.status = "applied server workspace edit" }
+                let result_json = if applied { "{\"applied\":true}" } else { "{\"applied\":false}" }
+                send_resp_raw(mut l, idx, id_raw, result_json)
+                return applied
+            }
             let result_json = if method == "workspace/configuration" {
                 config_defaults_result(params)?
-            } else if method == "workspace/applyEdit" {
-                "{\"applied\":false}"
             } else {
                 "null"
             }
@@ -479,24 +1736,11 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
             let diags: Vec<DiagEntry> = []
             let do_opt = params.get_field("diagnostics")?
             if do_opt is .Some(dc) {
-                let it = dc
-                loop {
-                    if diags.len() >= 400 { break }
-                    let .Some(d) = it.next_elem()? else { break }
-                    let rng = d.field("range")?
-                    let st = rng.field("start")?
-                    let en = rng.field("end")?
-                    let line = st.u64_or("line", 0)?
-                    let col = st.u64_or("character", 0)?
-                    let eline = en.u64_or("line", line)?
-                    let ecol = en.u64_or("character", col)?
-                    let msg = d.str_or("message", "")?
-                    let sev = d.u64_or("severity", 1)?
-                    let _ = eline
-                    diags.push(DiagEntry { line: line, col: col, end_col: if ecol > col { ecol } else { col + 1 }, message: msg, severity: sev })
-                }
+                let parsed = parse_diags(dc)?
+                a.diagnostics.insert(path, move parsed)
+            } else {
+                a.diagnostics.insert(path, move diags)
             }
-            a.diagnostics.insert(path, diags)
             return true
         }
         return false
@@ -504,16 +1748,36 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
 
     if !id_present { return false }
     let id = c.field("id")?.as_u64()?
+    let req_path = l.metas[idx].pending_paths.get(id) ?? ""
+    let kind = clear_generic_pending(mut l, idx, id)
     let has_err = c.get_field("error")?.is_some()
     if has_err {
-        if l.metas[idx].pending_comp == id { l.metas[idx].pending_comp = 0 }
+        if l.metas[idx].pending_comp == id { l.metas[idx].pending_comp = 0; l.comp_wait_manual = false }
         if l.metas[idx].pending_hover == id { l.metas[idx].pending_hover = 0 }
         if l.metas[idx].pending_def == id { l.metas[idx].pending_def = 0 }
+        if l.metas[idx].pending_comp_resolve == id {
+            l.metas[idx].pending_comp_resolve = 0
+            let lbl = l.comp_resolve_label.clone()
+            l.comp_resolve_label = ""
+            mark_resolve_consumed(mut a, lbl)
+        }
+        if l.metas[idx].pending_pull == id {
+            l.metas[idx].pending_pull = 0
+            let pp = l.metas[idx].pending_pull_path.clone()
+            let ph = l.metas[idx].pending_pull_hash
+            if !pp.is_empty() { l.metas[idx].pull_last_hash.insert(pp, ph) }
+        }
         if l.metas[idx].pending_sem == id {
             let sp = l.metas[idx].pending_sem_path.clone()
             let sh = l.metas[idx].pending_sem_hash
             l.metas[idx].pending_sem = 0
             if !sp.is_empty() { l.metas[idx].sem_last_hash.insert(sp, sh) }
+        }
+        if !kind.is_empty() {
+            a.status = "LSP ${kind} request failed"
+            if a.lsp_popup_open && a.lsp_popup_rows.is_empty() {
+                a.lsp_popup_status = "request failed: ${kind}"
+            }
         }
         return false
     }
@@ -522,55 +1786,32 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         l.metas[idx].initialized = true
         let ro_init = c.get_field("result")?
         if ro_init is .Some(res) {
-            let top_enc = position_encoding_from_field(res, "positionEncoding")?
-            if !top_enc.is_empty() { l.metas[idx].sem_encoding = top_enc }
-            let caps = res.get_field("capabilities")?
-            if caps is .Some(cap) {
-                let cap_enc = position_encoding_from_field(cap, "positionEncoding")?
-                if !cap_enc.is_empty() { l.metas[idx].sem_encoding = cap_enc }
-                let stp = cap.get_field("semanticTokensProvider")?
-                if stp is .Some(sp) {
-                    if sp.get_field("full")? is .Some(fc) {
-                        let is_bool = fc.kind()? == std.json.Kind.Bool
-                        if !is_bool || fc.as_bool()? { l.metas[idx].sem_supported = true }
-                    }
-                    let leg = sp.get_field("legend")?
-                    if leg is .Some(lc) {
-                        let tt = lc.get_field("tokenTypes")?
-                        if tt is .Some(tc) {
-                            let it = tc
-                            loop {
-                                let .Some(el) = it.next_elem()? else { break }
-                                if el.kind()? == std.json.Kind.Str {
-                                    let nm = el.as_str()?
-                                    if !nm.is_empty() { l.metas[idx].sem_legend.push(nm.clone()) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            parse_capabilities(mut l, idx, res)?
         }
-        // Semantic-token overlays are opted in for Prism, whose legend is the live language
-        // vocabulary. Other servers keep Gruv's established local syntax highlighting.
-        if l.metas[idx].key != "prism" {
-            l.metas[idx].sem_supported = false
-            l.metas[idx].sem_legend.clear()
-        }
-        if l.metas[idx].sem_legend.is_empty() { l.metas[idx].sem_supported = false }
+        a.lsp_comp_triggers = l.metas[idx].comp_triggers.clone()
         send_note(mut l, idx, "initialized", "{}")
-        a.lsp_status = "lsp: ${l.metas[idx].key} ready"
+        let sn = l.metas[idx].server_name.clone()
+        if sn.is_empty() {
+            a.lsp_status = "lsp: ${l.metas[idx].key} ready"
+        } else {
+            a.lsp_status = "lsp: ${l.metas[idx].key} ready · ${sn} ${l.metas[idx].server_version}"
+        }
+        let enc = l.metas[idx].sem_encoding.clone()
         sync_session_docs(mut l, idx, a)
         if l.comp_after_init {
             l.comp_after_init = false
             if a.active < a.buffers.len() && a.buffers[a.active].path == l.comp_path {
-                send_completion_request(mut l, idx, a.buffers[a.active], true)
+                send_completion_request(mut l, idx, a.buffers[a.active], true, enc)
             }
+        }
+        if l.metas[idx].workspace_diag_support && !l.metas[idx].workspace_diag_requested {
+            l.metas[idx].workspace_diag_requested = true
+            let _ = send_tracked_req(mut l, idx, "workspace/diagnostic", "{\"previousResultIds\":[]}", LspTracked { kind: "workspace_diagnostics", path: "" })
         }
         return true
     }
 
-    if id == l.metas[idx].pending_comp && id != 0 {
+    if l.metas[idx].pending_comp == id && id != 0 {
         l.metas[idx].pending_comp = 0
         let is_manual = l.comp_wait_manual
         l.comp_wait_manual = false
@@ -579,7 +1820,7 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         let ro = c.get_field("result")?
         if ro is .Some(res) {
             if res.kind()? != std.json.Kind.Null {
-                let items = parse_comp_items(res)?
+                let items = parse_comp_items(res, l.metas[idx].sem_encoding.clone())?
                 if items.len() > 0 {
                     a.comp_all = move items
                     a.comp_prefix = current_word_prefix(a.buffers[a.active])
@@ -594,7 +1835,9 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         return true
     }
 
-    if id == l.metas[idx].pending_hover && id != 0 {
+    if handle_comp_resolve_response(mut l, idx, id, c, mut a)? { return true }
+
+    if l.metas[idx].pending_hover == id && id != 0 {
         l.metas[idx].pending_hover = 0
         let ro = c.get_field("result")?
         if ro is .Some(res) {
@@ -612,11 +1855,12 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         return false
     }
 
-    if id == l.metas[idx].pending_def && id != 0 {
+    if l.metas[idx].pending_def == id && id != 0 {
         l.metas[idx].pending_def = 0
         let ro = c.get_field("result")?
         if ro is .Some(res) {
             if res.kind()? == std.json.Kind.Null { a.status = "definition not found"; return true }
+            let enc = l.metas[idx].sem_encoding.clone()
             let loc = if res.kind()? == std.json.Kind.Array { res.index(0)? } else { res }
             let uri1 = loc.str_or("uri", "")?
             let uri2 = loc.str_or("targetUri", "")?
@@ -628,7 +1872,7 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
                 let ln = st.u64_or("line", 0)?
                 let ch = st.u64_or("character", 0)?
                 if a.open_path(target_path) && !a.buffers.is_empty() {
-                    let off = lsp_pos_to_offset(a.buffers[a.active].doc.to_str(), ln, ch)
+                    let off = lsp_pos_to_offset_enc(a.buffers[a.active].doc.to_str(), ln, ch, enc)
                     a.buffers[a.active].set_caret(off, false)
                     a.ensure_active_visible()
                     return true
@@ -641,9 +1885,9 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         return true
     }
 
-    if id == l.metas[idx].pending_sem && id != 0 {
+    if l.metas[idx].pending_sem == id && id != 0 {
         l.metas[idx].pending_sem = 0
-        let req_path = l.metas[idx].pending_sem_path.clone()
+        let req_p = l.metas[idx].pending_sem_path.clone()
         let req_hash = l.metas[idx].pending_sem_hash
         let ro_sem = c.get_field("result")?
         if ro_sem is .Some(res) {
@@ -661,12 +1905,12 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
                     let sem_enc = l.metas[idx].sem_encoding.clone()
                     let mut_matched = false
                     for bi in 0..a.buffers.len() {
-                        if a.buffers[bi].path == req_path {
+                        if a.buffers[bi].path == req_p {
                             let txt = a.buffers[bi].doc.to_str()
                             if text_hash_mod(txt) == req_hash {
                                 let toks = decode_semantic_tokens(txt, legend, data, sem_enc)
                                 a.buffers[bi].sem_tokens = move toks
-                                l.metas[idx].sem_last_hash.insert(req_path.clone(), req_hash)
+                                l.metas[idx].sem_last_hash.insert(req_p.clone(), req_hash)
                                 mut_matched = true
                             }
                             break
@@ -676,15 +1920,19 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
                 }
             }
         }
-        l.metas[idx].sem_last_hash.insert(req_path, req_hash)
+        l.metas[idx].sem_last_hash.insert(req_p, req_hash)
         return false
+    }
+
+    if !kind.is_empty() {
+        return handle_feature_response(mut l, idx, kind, req_path, c, mut a)?
     }
     false
 }
 
-fn send_completion_request(mut l: LspClient, idx: u64, b: Buffer, manual: bool) {
+fn send_completion_request(mut l: LspClient, idx: u64, b: Buffer, manual: bool, enc: str) {
     let t = b.doc.to_str()
-    let (ln, ch) = offset_to_lsp_pos(t, b.caret)
+    let (ln, ch) = offset_to_lsp_pos_enc(t, b.caret, enc)
     let uri = json_quote(uri_for_path(b.path))
     let params = "{\"textDocument\":{\"uri\":${uri}},\"position\":{\"line\":${ln},\"character\":${ch}},\"context\":{\"triggerKind\":1}}"
     let id = send_req(mut l, idx, "textDocument/completion", params)
@@ -707,41 +1955,336 @@ fn spawn_session_for(mut l: LspClient, root: str, spec: LspSpec) -> bool needs {
     let opts = std.sys.SpawnOptions.piped()
     opts.stderr = std.sys.Stream.Null
     let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return false }
-    let meta = SessionMeta {
-        key: spec.key.clone(),
-        language_id: spec.language_id.clone(),
-        root_uri: uri_for_path(root),
-        inbox: [],
-        initialized: false,
-        next_id: 100,
-        init_id: 0,
-        open_hashes: Map.new(),
-        versions: Map.new(),
-        pending_comp: 0,
-        pending_hover: 0,
-        pending_def: 0,
-        pending_sem: 0,
-        pending_sem_path: "",
-        pending_sem_hash: 0,
-        sem_supported: false,
-        sem_legend: [],
-        sem_encoding: "utf-16",
-        sem_last_hash: Map.new(),
-    }
-    l.metas.push(move meta)
+    let meta = SessionMeta {}
+    let mut_meta = meta
+    mut_meta.key = spec.key.clone()
+    mut_meta.language_id = spec.language_id.clone()
+    mut_meta.root_uri = uri_for_path(root)
+    mut_meta.inbox = []
+    mut_meta.initialized = false
+    mut_meta.next_id = 100
+    mut_meta.init_id = 0
+    mut_meta.sem_encoding = "utf-16"
+    l.metas.push(move mut_meta)
     l.children.push(move child)
     let idx = l.metas.len() - 1
     let ruri = json_quote(l.metas[idx].root_uri)
-    let params = "{\"processId\":null,\"rootUri\":${ruri},\"capabilities\":{\"workspace\":{\"configuration\":true},\"textDocument\":{\"completion\":{\"completionItem\":{\"snippetSupport\":false}},\"hover\":{\"contentFormat\":[\"plaintext\",\"markdown\"]},\"definition\":{},\"publishDiagnostics\":{}}},\"initializationOptions\":{}}"
+    let params = "{\"processId\":null,\"rootUri\":${ruri},\"capabilities\":{\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"applyEdit\":true,\"workspaceEdit\":{\"documentChanges\":true},\"diagnostics\":{\"refreshSupport\":true}},\"textDocument\":{\"synchronization\":{\"dynamicRegistration\":false,\"willSave\":false,\"didSave\":true},\"positionEncodings\":[\"utf-8\",\"utf-16\"],\"publishDiagnostics\":{\"relatedInformation\":true,\"versionSupport\":true},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"resolveSupport\":{\"properties\":[\"detail\",\"documentation\"]}}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"signatureHelp\":{\"signatureInformation\":{\"parameterInformation\":{\"labelOffsetSupport\":true}}},\"definition\":{\"linkSupport\":true},\"typeDefinition\":{\"linkSupport\":true},\"implementation\":{\"linkSupport\":true},\"references\":{},\"documentHighlight\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"workspaceSymbol\":{\"resolveSupport\":{\"properties\":[\"location.range\"]}},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"source\"]}},\"isPreferredSupport\":true},\"codeLens\":{\"resolveSupport\":{\"properties\":[\"command\"]}},\"formatting\":{\"dynamicRegistration\":false},\"rangeFormatting\":{\"dynamicRegistration\":false},\"onTypeFormatting\":{\"dynamicRegistration\":false},\"rename\":{\"prepareSupport\":true},\"foldingRange\":{\"lineFoldingOnly\":false},\"selectionRange\":{},\"documentLink\":{\"tooltipSupport\":true},\"inlayHint\":{\"resolveSupport\":{\"properties\":[\"tooltip\",\"textEdits\"]}},\"diagnostic\":{\"dynamicRegistration\":false,\"relatedDocumentSupport\":false},\"semanticTokens\":{\"requests\":{\"full\":true,\"range\":true},\"tokenTypes\":[],\"tokenModifiers\":[],\"formats\":[\"relative\"],\"overlappingTokenSupport\":false,\"multilineTokenSupport\":false}},\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]}},\"workspaceFolders\":[{\"uri\":${ruri},\"name\":\"workspace\"}],\"initializationOptions\":{}}"
     let iid = send_req(mut l, idx, "initialize", params)
     l.metas[idx].init_id = iid
     true
 }
 
-/// Drives LSP server lifecycle, document sync, outbound requests, and inbound messages.
-/// Returns true when App-visible state changed and the UI should redraw.
+fn diagnostics_context_json(a: App, path: str) -> str {
+    let out = "["
+    let opt = a.diagnostics.get_view(path)
+    if opt is .Some(list) {
+        for i in 0..list.len() {
+            if i > 0 { out.push(",") }
+            let d = list[i]
+            let msg = json_quote(d.message)
+            let eline = if d.end_line >= d.line { d.end_line } else { d.line }
+            let endc = if d.end_col > d.col { d.end_col } else { d.col + 1u64 }
+            let code_part = if d.code_json.is_empty() { "" } else { ",\"code\":${d.code_json}" }
+            out.push("{\"range\":{\"start\":{\"line\":${d.line},\"character\":${d.col}},\"end\":{\"line\":${eline},\"character\":${endc}}},\"severity\":${d.severity}${code_part},\"message\":${msg}}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+fn dispatch_lsp_request(mut l: LspClient, idx: u64, mut a: App, kind: str) {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let bpath = a.buffers[a.active].path.clone()
+    let enc = l.metas[idx].sem_encoding.clone()
+    let doc_uri_q = json_quote(uri_for_path(bpath))
+    let td = "{\"uri\":${doc_uri_q}}"
+    let td_param = "{\"textDocument\":${td}}"
+    let text = a.buffers[a.active].doc.to_str()
+    let caret = a.buffers[a.active].caret
+    let sel_s = a.buffers[a.active].sel_start()
+    let sel_e = a.buffers[a.active].sel_end()
+    let has_sel = a.buffers[a.active].has_selection()
+    let (ln, ch) = offset_to_lsp_pos_enc(text, caret, enc)
+    let (sln, sch) = offset_to_lsp_pos_enc(text, sel_s, enc)
+    let (eln, ech) = offset_to_lsp_pos_enc(text, sel_e, enc)
+    let pos = "{\"line\":${ln},\"character\":${ch}}"
+    let sel_start = "{\"line\":${sln},\"character\":${sch}}"
+    let sel_end = "{\"line\":${eln},\"character\":${ech}}"
+    let sel_range = "{\"start\":${sel_start},\"end\":${sel_end}}"
+    let opts = "{\"tabSize\":${a.buffers[a.active].indent},\"insertSpaces\":true}"
+
+    if kind == "format" || kind == "range_format" {
+        if has_sel && l.metas[idx].range_format_support {
+            let params = "{\"textDocument\":${td},\"range\":${sel_range},\"options\":${opts}}"
+            let _ = send_tracked_req(mut l, idx, "textDocument/rangeFormatting", params, LspTracked { kind: "range_format", path: bpath })
+        } else {
+            if !l.metas[idx].format_support {
+                a.status = "LSP server does not support document formatting"
+                return
+            }
+            let params = "{\"textDocument\":${td},\"options\":${opts}}"
+            let _ = send_tracked_req(mut l, idx, "textDocument/formatting", params, LspTracked { kind: "format", path: bpath })
+        }
+        return
+    }
+    if kind == "references" {
+        if !l.metas[idx].refs_support { a.status = "LSP server does not support references"; return }
+        let params = "{\"textDocument\":${td},\"position\":${pos},\"context\":{\"includeDeclaration\":true}}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/references", params, LspTracked { kind: "references", path: bpath })
+        return
+    }
+    if kind == "document_symbol" {
+        if !l.metas[idx].doc_symbol_support { a.status = "LSP server does not support document symbols"; return }
+        let _ = send_tracked_req(mut l, idx, "textDocument/documentSymbol", td_param, LspTracked { kind: "document_symbol", path: bpath })
+        return
+    }
+    if kind == "workspace_symbol" {
+        if !l.metas[idx].work_symbol_support { a.status = "LSP server does not support workspace symbols"; return }
+        let query = json_quote("")
+        let params = "{\"query\":${query}}"
+        let _ = send_tracked_req(mut l, idx, "workspace/symbol", params, LspTracked { kind: "workspace_symbol", path: bpath })
+        return
+    }
+    if kind == "code_action" {
+        if !l.metas[idx].code_action_support { a.status = "LSP server does not support code actions"; return }
+        let djson = diagnostics_context_json(a, bpath)
+        let params = "{\"textDocument\":${td},\"range\":${sel_range},\"context\":{\"diagnostics\":${djson},\"triggerKind\":1}}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/codeAction", params, LspTracked { kind: "code_action", path: bpath })
+        return
+    }
+    if kind == "signature" {
+        if !l.metas[idx].signature_support { a.status = "LSP server does not support signature help"; return }
+        let params = "{\"textDocument\":${td},\"position\":${pos},\"context\":{\"triggerKind\":1,\"isRetrigger\":false}}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/signatureHelp", params, LspTracked { kind: "signature", path: bpath })
+        return
+    }
+    if kind == "selection_range" {
+        if !l.metas[idx].selection_support { a.status = "LSP server does not support selection ranges"; return }
+        let params = "{\"textDocument\":${td},\"positions\":[${sel_start}]}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/selectionRange", params, LspTracked { kind: "selection_range", path: bpath })
+        return
+    }
+    if kind == "type_definition" || kind == "implementation" || kind == "document_highlight" {
+        let method = if kind == "type_definition" { "textDocument/typeDefinition" }
+            else if kind == "implementation" { "textDocument/implementation" }
+            else { "textDocument/documentHighlight" }
+        let supported = if kind == "type_definition" { l.metas[idx].type_def_support }
+            else if kind == "implementation" { l.metas[idx].impl_support }
+            else { l.metas[idx].highlight_support }
+        if !supported { a.status = "LSP server does not support ${kind}"; return }
+        let params = "{\"textDocument\":${td},\"position\":${pos}}"
+        let _ = send_tracked_req(mut l, idx, method, params, LspTracked { kind: kind.clone(), path: bpath })
+        return
+    }
+    if kind == "folding_range" || kind == "document_link" || kind == "code_lens" {
+        let method = if kind == "folding_range" { "textDocument/foldingRange" }
+            else if kind == "document_link" { "textDocument/documentLink" }
+            else { "textDocument/codeLens" }
+        let supported = if kind == "folding_range" { l.metas[idx].folding_support }
+            else if kind == "document_link" { l.metas[idx].link_support }
+            else { l.metas[idx].code_lens_support }
+        if !supported { a.status = "LSP server does not support ${kind}"; return }
+        let _ = send_tracked_req(mut l, idx, method, td_param, LspTracked { kind: kind.clone(), path: bpath })
+        return
+    }
+    if kind == "inlay_hint" {
+        if !l.metas[idx].inlay_support { a.status = "LSP server does not support inlay hints"; return }
+        let (eln2, ech2) = offset_to_lsp_pos_enc(text, text.len(), enc)
+        let params = "{\"textDocument\":${td},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":${eln2},\"character\":${ech2}}}}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/inlayHint", params, LspTracked { kind: "inlay_hint", path: bpath })
+        return
+    }
+    if kind == "workspace_diagnostics" {
+        if !l.metas[idx].workspace_diag_support { a.status = "LSP server does not support workspace diagnostics"; return }
+        let _ = send_tracked_req(mut l, idx, "workspace/diagnostic", "{\"previousResultIds\":[]}", LspTracked { kind: "workspace_diagnostics", path: "" })
+        return
+    }
+    if kind == "rename" {
+        if !l.metas[idx].rename_support { a.status = "LSP server does not support rename"; return }
+        let (ws, we) = word_span_at(text, if has_sel { sel_s } else { caret })
+        let _ = we
+        let (rln, rch) = offset_to_lsp_pos_enc(text, ws, enc)
+        if l.metas[idx].prepare_rename_support {
+            let params = "{\"textDocument\":${td},\"position\":{\"line\":${rln},\"character\":${rch}}}"
+            let _ = send_tracked_req(mut l, idx, "textDocument/prepareRename", params, LspTracked { kind: "prepare_rename", path: bpath })
+        } else {
+            let newname_q = json_quote(a.lsp_rename_new)
+            let params = "{\"textDocument\":${td},\"position\":{\"line\":${rln},\"character\":${rch}},\"newName\":${newname_q}}"
+            let _ = send_tracked_req(mut l, idx, "textDocument/rename", params, LspTracked { kind: "rename", path: bpath })
+        }
+        return
+    }
+    if kind == "rename_apply" {
+        let (ws, we) = word_span_at(text, if has_sel { sel_s } else { caret })
+        let _ = we
+        let (rln, rch) = offset_to_lsp_pos_enc(text, ws, enc)
+        let newname_q = json_quote(a.lsp_rename_new)
+        let params = "{\"textDocument\":${td},\"position\":{\"line\":${rln},\"character\":${rch}},\"newName\":${newname_q}}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/rename", params, LspTracked { kind: "rename", path: bpath })
+        return
+    }
+    if kind == "inline_value" {
+        if !l.metas[idx].inline_value_support { a.status = "LSP server does not support inline values"; return }
+        let (eln3, ech3) = offset_to_lsp_pos_enc(text, text.len(), enc)
+        let params = "{\"textDocument\":${td},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":${eln3},\"character\":${ech3}}},\"context\":{\"frameId\":0,\"stoppedLocation\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}}}"
+        let _ = send_tracked_req(mut l, idx, "textDocument/inlineValue", params, LspTracked { kind: "inline_value", path: bpath })
+        return
+    }
+    if kind == "code_lens_resolve" || kind == "code_action_resolve" || kind == "document_link_resolve" || kind == "inlay_resolve" {
+        let supported = if kind == "code_lens_resolve" { l.metas[idx].code_lens_resolve }
+            else if kind == "code_action_resolve" { l.metas[idx].code_action_resolve }
+            else if kind == "document_link_resolve" { l.metas[idx].link_resolve }
+            else { l.metas[idx].inlay_resolve }
+        if !supported { a.status = "LSP server does not support ${kind}"; return }
+        let payload = a.lsp_resolve_payload.clone()
+        a.lsp_resolve_payload = ""
+        if payload.is_empty() { return }
+        let method = if kind == "code_lens_resolve" { "codeLens/resolve" }
+            else if kind == "code_action_resolve" { "codeAction/resolve" }
+            else if kind == "document_link_resolve" { "documentLink/resolve" }
+            else { "inlayHint/resolve" }
+        let _ = send_tracked_req(mut l, idx, method, payload, LspTracked { kind: kind.clone(), path: bpath })
+        return
+    }
+    if kind == "execute_payload" {
+        let payload = a.lsp_execute_payload.clone()
+        a.lsp_execute_payload = ""
+        if payload.is_empty() { return }
+        let _ = send_tracked_req(mut l, idx, "workspace/executeCommand", payload, LspTracked { kind: "execute_command", path: bpath })
+        return
+    }
+    if kind == "server_commands" {
+        let cmds: Vec<str> = []
+        for c in l.metas[idx].execute_commands { cmds.push(c.clone()) }
+        if cmds.len() == 0 { a.status = "LSP server exposes no execute commands"; return }
+        let uri_raw = uri_for_path(bpath)
+        let uri_q = json_quote(uri_raw)
+        let rows: Vec<LspRow> = []
+        for ci in 0..cmds.len() {
+            let c = cmds[ci].clone()
+            let args = if c == "prism.rebuildDiagnostics" {
+                "[]"
+            } else if c == "prism.annotateType" {
+                "[${uri_q},${ln},${ch}]"
+            } else if c == "prism.format" {
+                "[${uri_q}]"
+            } else if c == "prism.addImport" {
+                "[]"
+            } else {
+                "[${uri_q}]"
+            }
+            let cq = json_quote(c)
+            let payload = "{\"command\":${cq},\"arguments\":${args}}"
+            let action = if c == "prism.addImport" { "" } else { "command" }
+            let detail = if c == "prism.addImport" { "invoke via code action with module argument" } else { payload.clone() }
+            rows.push(LspRow {
+                title: c.clone(), detail: detail, path: "", line: 0, col: 0, encoding: enc.clone(),
+                action: action, payload: payload, command_json: "",
+            })
+        }
+        a.open_lsp_popup("server commands", rows)
+        return
+    }
+}
+
+fn maybe_request_pull_diag(mut l: LspClient, idx: u64, mut a: App) {
+    if !l.metas[idx].initialized || !l.metas[idx].pull_diag_support || l.metas[idx].pending_pull != 0 { return }
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let path = a.buffers[a.active].path.clone()
+    let sp = a.spec_for_path(path)
+    if sp.key != l.metas[idx].key { return }
+    let text = a.buffers[a.active].doc.to_str()
+    let h = text_hash_mod(text)
+    let last = l.metas[idx].pull_last_hash.get(path.clone()) ?? 0u64
+    if last == h { return }
+    l.metas[idx].pull_last_hash.insert(path.clone(), h)
+    let uri_q = json_quote(uri_for_path(path))
+    let params = "{\"textDocument\":{\"uri\":${uri_q}}}"
+    let id = send_tracked_req(mut l, idx, "textDocument/diagnostic", params, LspTracked { kind: "pull_diag", path: path.clone() })
+    l.metas[idx].pending_pull = id
+    l.metas[idx].pending_pull_path = path
+    l.metas[idx].pending_pull_hash = h
+}
+
+fn maybe_request_completion_resolve(mut l: LspClient, idx: u64, a: App) {
+    if !l.metas[idx].initialized || !l.metas[idx].completion_resolve { return }
+    if l.metas[idx].pending_comp_resolve != 0 || !a.comp_open { return }
+    if a.comp_sel >= a.comp_items.len() { return }
+    let raw = a.comp_items[a.comp_sel].resolve_json.clone()
+    if raw.is_empty() { return }
+    let label = a.comp_items[a.comp_sel].label.clone()
+    let id = send_req(mut l, idx, "completionItem/resolve", raw)
+    l.metas[idx].pending_comp_resolve = id
+    l.comp_resolve_label = label
+}
+
+pub fn App.activate_lsp_popup_row(mut a: App, idx: u64) needs { std.sys.Fs } {
+    if idx >= a.lsp_popup_rows.len() { return }
+    let action = a.lsp_popup_rows[idx].action.clone()
+    let payload = a.lsp_popup_rows[idx].payload.clone()
+    let command_json = a.lsp_popup_rows[idx].command_json.clone()
+    let path = a.lsp_popup_rows[idx].path.clone()
+    let line = a.lsp_popup_rows[idx].line
+    let col = a.lsp_popup_rows[idx].col
+    let enc = a.lsp_popup_rows[idx].encoding.clone()
+    if action == "code_lens_resolve" || action == "code_action_resolve" || action == "document_link_resolve" || action == "inlay_resolve" {
+        a.lsp_resolve_payload = payload
+        a.lsp_queue_request(action)
+        a.close_lsp_popup()
+        a.status = "resolving LSP item"
+        return
+    }
+    if action == "goto" {
+        if !path.is_empty() {
+            let _ = a.open_path(path)
+            if !a.buffers.is_empty() {
+                let text = a.buffers[a.active].doc.to_str()
+                let off = lsp_pos_to_offset_enc(text, line, col, enc)
+                a.buffers[a.active].set_caret(off, false)
+                a.ensure_active_visible()
+                a.status = "${buffer_name_of_path(path)}:${line + 1}:${col + 1}"
+            }
+        }
+        a.close_lsp_popup()
+        return
+    }
+    if action == "edit" {
+        let ok = apply_workspace_edit_raw(mut a, payload, enc)
+        if !command_json.is_empty() {
+            a.lsp_execute_payload = command_json
+            a.lsp_queue_request("execute_payload")
+        }
+        a.close_lsp_popup()
+        a.status = if ok { "applied LSP edit" } else { "LSP edit could not be applied" }
+        return
+    }
+    if action == "command" {
+        a.lsp_execute_payload = payload
+        a.lsp_queue_request("execute_payload")
+        a.close_lsp_popup()
+        a.status = "requesting LSP server command"
+        return
+    }
+    a.status = a.lsp_popup_rows[idx].detail.clone()
+}
+
 pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let changed = false
+
+    if !a.settings.lsp_enabled {
+        if l.metas.len() > 0 || l.children.len() > 0 {
+            lsp_stop_all_children(mut l)
+            l.comp_wait_manual = false
+            l.comp_after_init = false
+            l.comp_resolve_label = ""
+            for bi in 0..a.buffers.len() { a.buffers[bi].sem_tokens.clear() }
+            a.lsp_status = "lsp: disabled"
+            a.lsp_comp_triggers = ""
+            changed = true
+        }
+        return changed
+    }
 
     if a.lsp_restart_req {
         a.lsp_restart_req = false
@@ -750,24 +2293,25 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
         }
         lsp_stop_all_children(mut l)
         l.dead_keys = Map.new()
+        l.comp_wait_manual = false
+        l.comp_after_init = false
+        l.comp_resolve_label = ""
         a.lsp_status = "lsp: restarting server"
+        a.lsp_comp_triggers = ""
         changed = true
     }
 
-    // Reap exited servers without respawning loops; block auto-respawn for dead keys until manual restart.
     let di: u64 = l.metas.len()
     let i = di
     while i > 0 {
         i -= 1
         let w = std.sys.IoChild.try_wait(mut l.children[i]) catch { std.sys.IoError { .. } => .None }
         if w.is_some() {
-            let key = l.metas[i].key
-            l.dead_keys.insert(key.clone(), true)
-            let key2 = key.clone()
-            if a.lsp_status.contains(key2) { a.lsp_status = "lsp: ${key2} exited (fallback: local IntelliSense)" }
-            let key3 = key.clone()
+            let key = l.metas[i].key.clone()
+            let _ = l.dead_keys.insert(key.clone(), true)
+            if a.lsp_status.contains(key) { a.lsp_status = "lsp: ${key} exited (fallback: local IntelliSense)" }
             for bi in 0..a.buffers.len() {
-                if lsp_spec_for_path(a.buffers[bi].path).key == key3 {
+                if a.spec_for_path(a.buffers[bi].path).key == key {
                     a.buffers[bi].sem_tokens.clear()
                 }
             }
@@ -780,7 +2324,6 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
         }
     }
 
-    // Non-blocking stdout pump and framed message parse.
     for idx in 0..l.metas.len() {
         let rr: u64 = 0
         while rr < 8 {
@@ -815,20 +2358,22 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
         a.comp_auto_now = false
         a.lsp_hover_now = false
         a.lsp_def_now = false
+        a.lsp_on_type_now = 0
+        a.lsp_save_now = false
         return changed
     }
 
     let active_path = a.buffers[a.active].path.clone()
-    let spec = resolve_lsp_spec(active_path)
+    let base_spec = a.spec_for_path(active_path)
+    let spec = resolve_lsp_spec_with(base_spec)
 
-    // Spawn language server on demand for active file if available and not marked dead.
     if !spec.key.is_empty() && !l.dead_keys.contains(spec.key) && find_session_for_key(l, spec.key) < 0 {
         if !spec.program.is_empty() {
             if spawn_session_for(mut l, a.sidebar.root, spec) {
                 a.lsp_status = "lsp: starting ${spec.key}"
                 changed = true
             } else {
-                l.dead_keys.insert(spec.key.clone(), true)
+                let _ = l.dead_keys.insert(spec.key.clone(), true)
             }
         }
     }
@@ -837,9 +2382,62 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
     if sidx >= 0 { sync_session_docs(mut l, sidx.to_u64(), a) }
     let su = if sidx >= 0 { sidx.to_u64() } else { 0u64 }
     let sess_ready = sidx >= 0 && l.metas[su].initialized
-    if sidx >= 0 { maybe_request_semantic_tokens(mut l, su, a) }
+    if sidx >= 0 {
+        maybe_request_semantic_tokens(mut l, su, a)
+        maybe_request_pull_diag(mut l, su, mut a)
+        maybe_request_completion_resolve(mut l, su, a)
+    }
 
-    // Completion triggers (manual Ctrl+Space / palette or auto typing).
+    if a.lsp_save_now {
+        a.lsp_save_now = false
+        if sess_ready && l.metas[su].save_support {
+            let sp = a.spec_for_path(active_path)
+            if sp.key == l.metas[su].key {
+                let uri = json_quote(uri_for_path(active_path))
+                let text = json_quote(a.buffers[a.active].doc.to_str())
+                let params = "{\"textDocument\":{\"uri\":${uri}},\"text\":${text}}"
+                send_note(mut l, su, "textDocument/didSave", params)
+            }
+        }
+    }
+
+    let reqs = a.lsp_req_queue.clone()
+    if reqs.len() > 0 {
+        a.lsp_req_queue = []
+        if sess_ready {
+            for ri in 0..reqs.len() { dispatch_lsp_request(mut l, su, mut a, reqs[ri].clone()) }
+        } else {
+            for ri in 0..reqs.len() {
+                let kind = reqs[ri]
+                if kind == "server_commands" {
+                    a.status = "LSP server is still starting"
+                } else if spec.key.is_empty() || spec.program.is_empty() {
+                    a.status = "no LSP server available for ${kind}"
+                } else {
+                    a.status = "LSP server is still starting"
+                }
+            }
+        }
+    }
+
+    if a.lsp_on_type_now != 0 {
+        let chb = a.lsp_on_type_now
+        a.lsp_on_type_now = 0
+        if sess_ready && l.metas[su].on_type_support {
+            let trigger_str = std.text.from_scalar(chb.to_u32())
+            if l.metas[su].on_type_triggers.contains(trigger_str) {
+                let text = a.buffers[a.active].doc.to_str()
+                let enc = l.metas[su].sem_encoding.clone()
+                let (ln, ch) = offset_to_lsp_pos_enc(text, a.buffers[a.active].caret, enc)
+                let uri = json_quote(uri_for_path(active_path))
+                let chq = json_quote(trigger_str)
+                let tab = a.buffers[a.active].indent
+                let params = "{\"textDocument\":{\"uri\":${uri}},\"position\":{\"line\":${ln},\"character\":${ch}},\"ch\":${chq},\"options\":{\"tabSize\":${tab},\"insertSpaces\":true}}"
+                let _ = send_tracked_req(mut l, su, "textDocument/onTypeFormatting", params, LspTracked { kind: "on_type_format", path: active_path.clone() })
+            }
+        }
+    }
+
     let comp_man = a.comp_explicit_now
     let comp_aut = a.comp_auto_now
     a.comp_explicit_now = false
@@ -849,9 +2447,10 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
         if !a.comp_open {
             a.show_local_completions(comp_man)
         }
-        if sess_ready {
+        if sess_ready && l.metas[su].completion_support {
+            let enc = l.metas[su].sem_encoding.clone()
             let b = a.buffers[a.active]
-            send_completion_request(mut l, su, b, comp_man)
+            send_completion_request(mut l, su, b, comp_man, enc)
         } else if comp_man && sidx >= 0 {
             l.comp_after_init = true
             l.comp_path = active_path.clone()
@@ -862,10 +2461,11 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
 
     if a.lsp_hover_now {
         a.lsp_hover_now = false
-        if sess_ready {
+        if sess_ready && l.metas[su].hover_support {
             let b = a.buffers[a.active]
             let t = b.doc.to_str()
-            let (ln, ch) = offset_to_lsp_pos(t, b.caret)
+            let enc = l.metas[su].sem_encoding.clone()
+            let (ln, ch) = offset_to_lsp_pos_enc(t, b.caret, enc)
             let uri = json_quote(uri_for_path(b.path))
             let params = "{\"textDocument\":{\"uri\":${uri}},\"position\":{\"line\":${ln},\"character\":${ch}}}"
             let id = send_req(mut l, su, "textDocument/hover", params)
@@ -878,10 +2478,11 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
 
     if a.lsp_def_now {
         a.lsp_def_now = false
-        if sess_ready {
+        if sess_ready && l.metas[su].definition_support {
             let b = a.buffers[a.active]
             let t = b.doc.to_str()
-            let (ln, ch) = offset_to_lsp_pos(t, b.caret)
+            let enc = l.metas[su].sem_encoding.clone()
+            let (ln, ch) = offset_to_lsp_pos_enc(t, b.caret, enc)
             let uri = json_quote(uri_for_path(b.path))
             let params = "{\"textDocument\":{\"uri\":${uri}},\"position\":{\"line\":${ln},\"character\":${ch}}}"
             let id = send_req(mut l, su, "textDocument/definition", params)

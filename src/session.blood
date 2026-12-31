@@ -95,7 +95,7 @@ pub fn App.save_session(mut a: App) needs { std.sys.Fs } {
     let state = SessionState {
         version: 1,
         root: a.sidebar.root.clone(),
-        theme_id: committed_theme,
+        theme_id: committed_theme.clone(),
         active: a.active,
         files: move files,
         sidebar_visible: a.sidebar.visible,
@@ -108,6 +108,13 @@ pub fn App.save_session(mut a: App) needs { std.sys.Fs } {
     let json = std.json.encode(state)
     let path = a.session_path.clone()
     let _ = save_session_file(path, json)
+    if a.settings_file_present {
+        a.settings.theme = committed_theme
+        a.settings.sidebar_visible = a.sidebar.visible
+        a.settings.sidebar_width = a.sidebar.width
+        a.settings.terminal_height = a.term_height
+        let _ = a.save_settings()
+    }
 }
 
 priv fn restore_session(mut a: App, st: SessionState) needs { std.sys.Fs } {

@@ -71,11 +71,17 @@ pub fn paint(mut g: terminal.Grid, a: App) {
     if a.hover_open && !a.comp_open {
         paint_hover_box(mut g, a, width, height)
     }
+    if a.lsp_popup_open {
+        paint_lsp_popup(mut g, a, width, height)
+    }
     if a.cmd_open {
         paint_command_palette_box(mut g, a, width, height)
     }
     if a.kb_open {
         paint_keybind_overlay(mut g, a, width, height)
+    }
+    if a.settings_open {
+        paint_settings_overlay(mut g, a, width, height)
     }
     place_cursor(mut g, a, ex, height)
 }
@@ -149,9 +155,10 @@ priv fn paint_sidebar(mut g: terminal.Grid, a: App, sw: u64, height: u64) {
             let label = row.name
             let tx: u64 = if x + 2 < sw { x + 2 } else { x + 1 }
             if row.is_dir {
-                put_ch(mut g, x, sy, folder_icon(row.expanded), sty(if is_armed { p.danger } else { p.brass }, row_bg))
+                let fic = if a.settings.nerd_fonts { folder_icon(row.expanded) } else if row.expanded { "▾" } else { "▸" }
+                put_ch(mut g, x, sy, fic, sty(if is_armed { p.danger } else { p.brass }, row_bg))
             } else {
-                let ic = file_icon_info(label)
+                let ic = if a.settings.nerd_fonts { file_icon_info(label) } else { ("·", 0xA89988u32) }
                 put_ch(mut g, x, sy, ic.0, sty(if is_armed { p.warning } else { terminal.hex_color(ic.1) }, row_bg))
             }
             if tx < sw - 2 {
@@ -204,7 +211,7 @@ priv fn paint_trail(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
         let pw = trail_pill_width(w, b.dirty_cache)
         if x + pw < g.cols {
             fill_bg(mut g, x, 0, pw - 1, 1, bg)
-            let ic = file_icon_info(nm)
+            let ic = if a.settings.nerd_fonts { file_icon_info(nm) } else { ("·", 0xA89988u32) }
             put_ch(mut g, x + 1, 0, ic.0, sty(terminal.hex_color(ic.1), bg))
             let name_x = x + 3
             let _ = terminal.put_str_clipped(mut g, name_x, 0, w, nm, sty(if is_act { p.fg } else { p.fg_muted }, bg))
@@ -673,7 +680,7 @@ priv fn paint_lens(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
             fill_bg(mut g, bx + 1, yy, bw - 2, 1, row_bg)
             if is_sel { put_ch(mut g, bx + 1, yy, "▎", sty(p.accent, row_bg)) }
             let nm = a.lens_rows[idx].name
-            let ic = file_icon_info(nm)
+            let ic = if a.settings.nerd_fonts { file_icon_info(nm) } else { ("·", 0xA89988u32) }
             put_ch(mut g, bx + 2, yy, ic.0, sty(terminal.hex_color(ic.1), row_bg))
             let _ = terminal.put_str_clipped(mut g, bx + 4, yy, bw - 7, nm, sty(if is_sel { p.fg } else { p.fg_muted }, row_bg))
         } else if rr == 0 {
@@ -692,6 +699,15 @@ priv fn place_cursor(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
     if height < 2 { return }
     let width = std.num.min<u64>(a.cols, g.cols)
     if a.kb_open { return }
+    if a.settings_open {
+        if a.settings_prompt {
+            let geom = settings_box_geom(width, height)
+            let val = a.settings_row_value(a.settings_prompt_row)
+            let vw = std.text.str_width(val)
+            terminal.set_cursor(mut g, std.num.min<u64>(geom.0 + geom.2 - 3, geom.0 + geom.2 / 2 + vw), geom.1 + 3, true)
+        }
+        return
+    }
     if a.cmd_open && width >= 20 {
         let geom = palette_box_geom(width, height)
         let qw = std.text.str_width(a.cmd_query)
@@ -882,6 +898,58 @@ fn hover_box_width(lines: Vec<str>, nlines: u64) -> u64 {
     if mw > cap { cap } else { mw }
 }
 
+priv fn paint_lsp_popup(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    let p = a.palette.clone()
+    if cols < 24 || rows < 9 { return }
+    let geom = lsp_popup_geom(cols, rows)
+    let bx = geom.0
+    let by = geom.1
+    let bw = geom.2
+    let bh = geom.3
+    if bw < 20 || bh < 6 { return }
+    draw_float_box(mut g, p, bx, by, bw, bh, " ${a.lsp_popup_title} ")
+    let status = if a.lsp_popup_status.is_empty() {
+        "${a.lsp_popup_rows.len()} result(s)"
+    } else {
+        a.lsp_popup_status.clone()
+    }
+    let _ = terminal.put_str_clipped(mut g, bx + 2, by + 1, bw - 4, status, sty(p.accent_soft, p.lens_bg))
+    put_ch(mut g, bx + 2, by + 2, "result", sty_bold(p.fg_dim, p.lens_bg))
+    let hw = std.text.str_width("location")
+    if bw > hw + 8 {
+        put_ch(mut g, bx + bw - hw - 2, by + 2, "location", sty_bold(p.fg_dim, p.lens_bg))
+    }
+    let max_vis = lsp_popup_list_rows(rows)
+    let r: u64 = 0
+    while r < max_vis {
+        let idx = a.lsp_popup_scroll + r
+        let yy = by + 3u64 + r
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
+        if idx >= a.lsp_popup_rows.len() { r += 1; continue }
+        let row = a.lsp_popup_rows[idx]
+        let sel = idx == a.lsp_popup_sel
+        let rbg = if sel { p.sidebar_sel_bg } else { p.lens_bg }
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, rbg)
+        if sel { put_ch(mut g, bx + 1, yy, "▎", sty(p.accent, rbg)) }
+        let loc = if !row.path.is_empty() { "${buffer_name_of(row.path)}:${row.line + 1}:${row.col + 1}" } else { row.detail.clone() }
+        let lw = std.num.min<u64>(std.text.str_width(loc), bw / 3)
+        let loc_x = bx + bw - lw - 2
+        let title_x = bx + 3
+        let title_w = if loc_x > title_x + 2 { loc_x - title_x - 2 } else { bw - 6 }
+        let title = if row.action.is_empty() { row.title.clone() } else { "${row.title}  ↵" }
+        let _ = terminal.put_str_clipped(mut g, title_x, yy, title_w, title, sty(if sel { p.fg } else { p.fg_muted }, rbg))
+        if lw > 0 {
+            let _ = terminal.put_str_clipped(mut g, loc_x, yy, lw, loc, sty(p.fg_faint, rbg))
+        }
+        r += 1
+    }
+    let foot = " ↑↓/PgUp/PgDn select · Enter open/apply · Esc close "
+    let fw = std.text.str_width(foot)
+    if fw + 6 < bw {
+        let _ = terminal.put_str_clipped(mut g, bx + bw - fw - 3, by + bh - 1, fw, foot, sty(p.fg_faint, p.lens_bg))
+    }
+}
+
 fn paint_keybind_overlay(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
     let p = a.palette.clone()
     if cols < 20 || rows < 8 { return }
@@ -944,6 +1012,58 @@ fn paint_keybind_overlay(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
     let cw2 = std.text.str_width(count)
     if cw2 + fw + 8 < bw {
         let _ = terminal.put_str_clipped(mut g, bx + 2, by + bh - 1, cw2, count, sty(p.fg_faint, p.lens_bg))
+    }
+}
+
+priv fn paint_settings_overlay(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    let p = a.palette.clone()
+    if cols < 24 || rows < 9 { return }
+    let geom = settings_box_geom(cols, rows)
+    let bx = geom.0
+    let by = geom.1
+    let bw = geom.2
+    let bh = geom.3
+    if bw < 20 || bh < 6 { return }
+    draw_float_box(mut g, p, bx, by, bw, bh, " settings · settings.json ")
+    let status = if a.settings_status.is_empty() {
+        if a.settings_file_present { a.settings_path.clone() } else { "changes save to ${a.settings_path}" }
+    } else {
+        a.settings_status.clone()
+    }
+    let _ = terminal.put_str_clipped(mut g, bx + 2, by + 1, bw - 4, status, sty(p.accent_soft, p.lens_bg))
+    put_ch(mut g, bx + 2, by + 2, "setting", sty_bold(p.fg_dim, p.lens_bg))
+    let hw = std.text.str_width("value")
+    if bw > hw + 8 {
+        put_ch(mut g, bx + bw - hw - 2, by + 2, "value", sty_bold(p.fg_dim, p.lens_bg))
+    }
+    let max_vis = settings_list_rows(rows)
+    let r: u64 = 0
+    while r < max_vis {
+        let idx = a.settings_scroll + r
+        let yy = by + 3u64 + r
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
+        if idx >= settings_row_count() { r += 1; continue }
+        let sel = idx == a.settings_sel
+        let rbg = if sel { p.sidebar_sel_bg } else { p.lens_bg }
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, rbg)
+        if sel { put_ch(mut g, bx + 1, yy, "▎", sty(if a.settings_prompt && idx == a.settings_prompt_row { p.warning } else { p.accent }, rbg)) }
+        let label = settings_row_label(idx)
+        let _ = terminal.put_str_clipped(mut g, bx + 3, yy, bw / 2 - 2, label, sty(if sel { p.fg } else { p.fg_muted }, rbg))
+        let raw_val = if a.settings_prompt && idx == a.settings_prompt_row { a.settings_prompt_text } else { a.settings_row_value(idx) }
+        let val = if raw_val.len() > bw / 2 { "…${raw_val[raw_val.len() - (bw / 2 - 2)..raw_val.len()]}" } else { raw_val }
+        let vw = std.num.min<u64>(std.text.str_width(val), bw / 2)
+        let vx = bx + bw - vw - 3
+        let _ = terminal.put_str_clipped(mut g, vx, yy, vw, val, sty(if sel { p.accent } else { p.fg_faint }, rbg))
+        r += 1
+    }
+    let foot = if a.settings_prompt {
+        " type value · Enter commit · Esc cancel "
+    } else {
+        " ↑↓ select · Enter/←/→ edit/toggle · r reload · s save · Esc close "
+    }
+    let fw = std.text.str_width(foot)
+    if fw + 6 < bw {
+        let _ = terminal.put_str_clipped(mut g, bx + bw - fw - 3, by + bh - 1, fw, foot, sty(p.fg_faint, p.lens_bg))
     }
 }
 

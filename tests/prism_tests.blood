@@ -1,0 +1,472 @@
+namespace gruv
+
+test "Prism language manifest parser accepts object and bare array definitions" {
+    let raw = "{\"languages\":[{\"id\":\"lua\",\"name\":\"Lua\",\"aliases\":[\"lua54\"],\"extensions\":[\"lua\"],\"filenames\":[\"LuaInit\"],\"syntax\":\"prism\",\"keywords\":[\"function\",\"local\",\"end\"],\"types\":[\"integer\",\"number\"],\"symbol_keywords\":[\"function\"],\"line_comment\":\"--\",\"block_comment\":{\"open\":\"--[[\",\"close\":\"]]\"},\"case_sensitive\":false},{\"name\":\"InvalidNoId\"}]}"
+    let langs = parse_prism_languages(raw)
+    assert langs.len() == 1
+    let lang = langs[0]
+    assert lang.id == "lua"
+    assert lang.name == "Lua"
+    assert lang.extensions.len() == 1 && lang.extensions[0] == ".lua"
+    assert lang.aliases.len() == 1 && lang.aliases[0] == "lua54"
+    assert lang.filenames.len() == 1 && lang.filenames[0] == "luainit"
+    assert lang.syntax == "prism"
+    assert lang.keywords.len() == 3
+    assert lang.types.len() == 2
+    assert lang.symbol_keywords.len() == 1 && lang.symbol_keywords[0] == "function"
+    assert lang.has_line_comment && lang.line_comment == "--"
+    assert lang.has_block_comment && lang.block_open == "--[[" && lang.block_close == "]]"
+    assert !lang.case_sensitive
+
+    let bare = parse_prism_languages("[{\"id\":\"facet-alt\",\"extensions\":[\".FX\"],\"aliases\":[\"FACET\"]},3,{\"id\":\"\"}]")
+    assert bare.len() == 1
+    assert bare[0].extensions[0] == ".fx"
+    assert bare[0].aliases[0] == "facet"
+    assert bare[0].name == "facet-alt"
+    assert parse_prism_languages("{\"languages\":[]}").len() == 0
+    assert parse_prism_languages("not json").len() == 0
+}
+
+test "Prism language definitions match path filename extension id alias and convert to lexer configs" {
+    let raw = "{\"languages\":[{\"id\":\"lua\",\"name\":\"Lua\",\"aliases\":[\"lua54\"],\"extensions\":[\".lua\"],\"filenames\":[\"LuaInit\"],\"syntax\":\"prism\",\"keywords\":[\"function\",\"local\",\"end\"],\"types\":[\"integer\",\"number\"],\"symbol_keywords\":[\"function\"],\"line_comment\":\"--\",\"block_comment\":{\"open\":\"--[[\",\"close\":\"]]\"}}]}"
+    let lang = parse_prism_languages(raw)[0]
+    assert lang.matches_path("/proj/Main.LUA")
+    assert lang.matches_path("/proj/luainit")
+    assert lang.matches_path("lua")
+    assert lang.matches_path(".lua")
+    assert lang.matches_path("lua54")
+    assert !lang.matches_path("/proj/main.py")
+
+    let def = prism_lang_def(lang)
+    assert def.id == "lua"
+    assert def.exts == ".lua"
+    assert def.files == "luainit"
+    assert def.syn == "prism"
+    assert def.kw == "function local end"
+    assert def.types == "integer number"
+    assert def.line_cmt == "--"
+    assert def.block_open == "--[[" && def.block_close == "]]"
+    assert def.squote && def.triple && !def.bquote
+
+    let app = App.new("/tmp/prism-root")
+    app.prism_langs_path = "/tmp/prism-root/.prism/languages.json"
+    app.prism_langs = parse_prism_languages(raw)
+    let sp = app.spec_for_path("/proj/main.lua")
+    assert sp.key == "prism"
+    assert sp.language_id == "lua"
+    assert sp.program == "prism"
+    assert sp.args.contains("lsp") && sp.args.contains("--quiet")
+    assert sp.args.contains("--languages") && sp.args.contains(app.prism_langs_path)
+    assert app.effective_lang_id("/proj/Main.LUA") == "lua"
+    assert app.effective_lang_id("/proj/luainit") == "lua"
+    assert app.syntax_hint_for_lang("lua") == "prism"
+    let lcfg = app.lex_cfg_for_lang("/proj/main.lua", "lua")
+    assert lcfg.id == "lua" && !lcfg.custom
+    assert lcfg.kw == "function local end"
+    assert lcfg.types == "integer number"
+    assert lcfg.line_cmt == "--" && lcfg.block_open == "--[[" && lcfg.block_close == "]]"
+    // Built-in routing remains active for every non-custom language.
+    assert app.spec_for_path("/proj/app.py").key == "python"
+    assert app.spec_for_path("/proj/main.rs").key == "rust"
+    assert app.effective_lang_id("/proj/main.prism") == "prism"
+}
+
+test "built-in Prism family routes to the unified Prism server including manifest files" {
+    let p = lsp_spec_for_path("/proj/main.prism")
+    let x = lsp_spec_for_path("/proj/ui.prismx")
+    let f = lsp_spec_for_path("/proj/build.facet")
+    let m = lsp_spec_for_path("/proj/prism.json")
+    let pkg = lsp_spec_for_path("/proj/prism-package.json")
+    let dotted = lsp_spec_for_path("/proj/app.prism.json")
+    assert p.key == "prism" && p.program == "prism" && p.language_id == "prism"
+    assert x.key == "prism" && x.program == "prism" && x.language_id == "prismx"
+    assert f.key == "prism" && f.program == "prism" && f.language_id == "facet"
+    assert m.key == "prism" && m.language_id == "prism-manifest"
+    assert pkg.key == "prism" && pkg.language_id == "prism-manifest"
+    assert dotted.key == "prism" && dotted.language_id == "prism-manifest"
+    assert lang_id_for_path("/proj/app.prism.json") == "prism-manifest"
+    assert lang_id_for_path("/proj/notes.json") == "json"
+    assert lsp_spec_for_path("/proj/notes.json").key != "prism"
+}
+
+test "Prism language manifest file loads polls updates resyncs buffers and restarts LSP" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-prism-lang")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        std.sys.Env.Test.unset("PRISM_LANGUAGES_FILE")
+        std.sys.Env.Test.unset("PRISM_LANGUAGES_CONFIG")
+        let mp = std.path.join(std.path.join(root, ".prism"), "languages.json")
+        std.sys.Env.Test.set("GRUV_PRISM_LANGUAGES_FILE", mp)
+        let parent = std.path.parent(mp) ?? ""
+        std.sys.Fs.make_dir_all(parent)?
+        let raw1 = "{\"languages\":[{\"id\":\"lua\",\"name\":\"Lua\",\"extensions\":[\".lua\"],\"filenames\":[\"LuaInit\"],\"syntax\":\"prism\",\"keywords\":[\"function\",\"local\",\"end\"]}]}"
+        std.sys.write_text(mp, raw1)?
+        let lua_path = std.path.join(root, "main.lua")
+        std.sys.write_text(lua_path, "local function demo()\n  return 42\nend\n")?
+
+        let app = App.new(root)
+        app.cols = 120
+        app.rows = 40
+        app.load_prism_languages_at_start()
+        assert app.prism_langs_path == mp
+        assert app.prism_langs.len() == 1
+        assert app.lsp_restart_req
+        app.lsp_restart_req = false
+        assert app.open_path(lua_path)
+        assert app.buffers[0].lang_id == "lua"
+        assert app.buffers[0].syntax_hint == "prism"
+        assert app.buffers[0].lx_cfg.kw == "function local end"
+        let sp1 = app.spec_for_path(lua_path)
+        assert sp1.key == "prism" && sp1.language_id == "lua"
+        assert sp1.args.contains("--languages") && sp1.args.contains(mp)
+        assert app.spec_for_path(std.path.join(root, "LuaInit")).language_id == "lua"
+
+        // Same file, same language count, different manifest content restarts and resyncs.
+        let raw2 = "{\"languages\":[{\"id\":\"lua_next\",\"name\":\"Lua Next\",\"extensions\":[\".lua\"],\"syntax\":\"prism\",\"keywords\":[\"fn\",\"let\"]}]}   "
+        std.sys.write_text(mp, raw2)?
+        assert app.poll_prism_languages()
+        assert app.prism_langs.len() == 1
+        assert app.prism_langs[0].id == "lua_next"
+        assert app.buffers[0].lang_id == "lua_next"
+        assert app.buffers[0].lx_cfg.kw == "fn let"
+        assert app.lsp_restart_req
+        assert app.spec_for_path(lua_path).language_id == "lua_next"
+
+        // Removing the manifest reports the change and falls back to built-in routing.
+        app.lsp_restart_req = false
+        std.sys.Fs.remove(mp)?
+        assert app.poll_prism_languages()
+        assert app.prism_langs.len() == 0
+        assert app.lsp_restart_req
+        assert app.buffers[0].lang_id == "lua"
+        assert app.spec_for_path(lua_path).key == "lua"
+        assert !app.spec_for_path(lua_path).args.contains("--languages")
+    }
+}
+
+priv fn prism_spin_ns(dur_ns: u64) {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < dur_ns { }
+}
+
+priv fn prism_wait_ready(mut lsp: LspClient, mut app: App, budget_ns: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < budget_ns {
+        let _ = lsp.tick(mut app)
+        prism_spin_ns(20000000u64)
+        if app.lsp_status.contains("ready") { return true }
+    }
+    false
+}
+
+priv fn prism_wait_popup(mut lsp: LspClient, mut app: App, budget_ns: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < budget_ns {
+        let _ = lsp.tick(mut app)
+        prism_spin_ns(20000000u64)
+        if app.lsp_popup_open { return true }
+        if app.status.contains("does not support") || app.status.contains("no LSP server") { return false }
+    }
+    false
+}
+
+priv fn prism_wait_status(mut lsp: LspClient, mut app: App, needle: str, budget_ns: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < budget_ns {
+        let _ = lsp.tick(mut app)
+        prism_spin_ns(20000000u64)
+        if app.status.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn prism_wait_text(mut lsp: LspClient, mut app: App, needle: str, budget_ns: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < budget_ns {
+        let _ = lsp.tick(mut app)
+        prism_spin_ns(20000000u64)
+        if !app.buffers.is_empty() && app.buffers[app.active].doc.to_str().contains(needle) { return true }
+    }
+    false
+}
+
+test "real Prism LSP formatting symbols navigation signature folding hints and rename" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if find_lsp_binary("prism").is_empty() { return }
+        let td = std.r#test.TempDir.with_prefix("gruv-prism-full")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let ppath = std.path.join(root, "main.prism")
+        std.sys.write_text(ppath, "fn add(a: int, b: int) -> int {\n return a + b\n}\n\nfn main() {\n let total=add(1,2)\n println(total)\n}\n")?
+        let app = App.new(root)
+        assert app.open_path(ppath)
+        app.cols = 140
+        app.rows = 40
+        let lsp = LspClient.new()
+        assert prism_wait_ready(mut lsp, mut app, 8000000000u64)
+        assert app.lsp_status.contains("Prism LSP")
+        assert app.lsp_comp_triggers.contains(".")
+
+        // Document formatting applies the server's TextEdits.
+        let before = app.buffers[0].doc.to_str()
+        app.request_lsp_format()
+        let tf = std.perf.now_ns()
+        while std.perf.now_ns() - tf < 4000000000u64 {
+            let _ = lsp.tick(mut app)
+            prism_spin_ns(20000000u64)
+            if app.buffers[0].doc.to_str() != before { break }
+        }
+        let formatted = app.buffers[0].doc.to_str()
+        assert formatted != before
+        assert formatted.contains("    let total")
+
+        // Document symbols.
+        app.request_lsp_document_symbols()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "document symbols"
+        let has_add = false
+        let has_main = false
+        for row in app.lsp_popup_rows {
+            if row.title == "add" { has_add = true }
+            if row.title == "main" { has_main = true }
+        }
+        assert has_add && has_main
+        app.close_lsp_popup()
+
+        // References across the open document.
+        let text = app.buffers[0].doc.to_str()
+        let call = (text.find("add(1") ?? 0) + 1
+        app.buffers[0].set_caret(call, false)
+        app.request_lsp_references()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "references"
+        assert app.lsp_popup_rows.len() >= 2
+        app.close_lsp_popup()
+
+        // Signature help.
+        app.buffers[0].set_caret(call + 3, false)
+        app.request_lsp_signature()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "signature help"
+        let sig_has_add = false
+        for row in app.lsp_popup_rows {
+            if row.title.contains("add") { sig_has_add = true }
+        }
+        assert sig_has_add
+        app.close_lsp_popup()
+
+        // Document highlights.
+        app.buffers[0].set_caret(call, false)
+        app.request_lsp_document_highlight()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "document highlights"
+        assert app.lsp_popup_rows.len() >= 2
+        app.close_lsp_popup()
+
+        // Folding ranges.
+        app.request_lsp_folding_ranges()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "folding ranges"
+        assert app.lsp_popup_rows.len() > 0
+        app.close_lsp_popup()
+
+        // Inlay hints.
+        app.request_lsp_inlay_hints()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "inlay hints"
+        let hint_typed = false
+        for row in app.lsp_popup_rows {
+            if row.title.contains(": ") { hint_typed = true }
+        }
+        assert hint_typed
+        app.close_lsp_popup()
+
+        // Rename goes through prepareRename and applies WorkspaceEdit documentChanges.
+        let decl = (app.buffers[0].doc.to_str().find("fn add") ?? 0) + 3
+        app.buffers[0].set_caret(decl, false)
+        app.request_lsp_rename()
+        assert app.rename_open
+        app.rename_buf = "sum"
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.rename_open
+        let tr = std.perf.now_ns()
+        while std.perf.now_ns() - tr < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            prism_spin_ns(20000000u64)
+            let cur = app.buffers[0].doc.to_str()
+            if cur.contains("fn sum") && cur.contains("sum(1,2)") { break }
+        }
+        let renamed = app.buffers[0].doc.to_str()
+        assert renamed.contains("fn sum")
+        assert renamed.contains("sum(1,2)")
+        assert !renamed.contains("fn add")
+
+        LspClient.shutdown(move lsp)
+    }
+}
+
+test "real Prism manifest code lenses links code actions workspace diagnostics and commands" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if find_lsp_binary("prism").is_empty() { return }
+        let td = std.r#test.TempDir.with_prefix("gruv-prism-manifest")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let manifest = "{\n  \"name\": \"demo-app\",\n  \"version\": \"0.1.0\",\n  \"repo\": \"https://example.com/demo\",\n  \"dependencies\": {}\n}\n"
+        let mpath = std.path.join(root, "prism.json")
+        std.sys.write_text(mpath, manifest)?
+        let cpath = std.path.join(root, "missing.prism")
+        std.sys.write_text(cpath, "fn main() {\n    let x = bits.popcount(1)\n}\n")?
+        let bpath = std.path.join(root, "broken.prism")
+        std.sys.write_text(bpath, "fn broken( {\n}\n")?
+        let app = App.new(root)
+        assert app.open_path(mpath)
+        app.cols = 140
+        app.rows = 40
+        let lsp = LspClient.new()
+        assert prism_wait_ready(mut lsp, mut app, 8000000000u64)
+        assert app.buffers[0].lang_id == "prism-manifest"
+
+        // Manifest code lenses are surfaced; unresolved lens activation is safe.
+        app.request_lsp_code_lenses()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "code lenses"
+        assert app.lsp_popup_rows.len() >= 2
+        let audit_lens = false
+        let unresolved_i = 0u64
+        let idx: u64 = 0
+        while idx < app.lsp_popup_rows.len() {
+            if app.lsp_popup_rows[idx].title.contains("audit") { audit_lens = true }
+            if app.lsp_popup_rows[idx].action == "code_lens_resolve" { unresolved_i = idx }
+            idx += 1
+        }
+        assert audit_lens
+        app.activate_lsp_popup_row(unresolved_i)
+        assert !app.lsp_popup_open
+        assert prism_wait_status(mut lsp, mut app, "lens", 4000000000u64) || app.status.contains("Lens") || app.status.contains("resolved")
+
+        // Manifest document links include the repository URL.
+        app.request_lsp_document_links()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        let has_repo_link = false
+        for row in app.lsp_popup_rows {
+            if row.title.contains("example.com/demo") { has_repo_link = true }
+        }
+        assert has_repo_link
+        app.close_lsp_popup()
+
+        // Server command list is taken from executeCommandProvider.
+        app.request_lsp_execute_command()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "server commands"
+        assert app.lsp_popup_rows.len() >= 4
+        let rebuild_i = 0u64
+        let ci: u64 = 0
+        while ci < app.lsp_popup_rows.len() {
+            if app.lsp_popup_rows[ci].title == "prism.rebuildDiagnostics" { rebuild_i = ci }
+            ci += 1
+        }
+        app.activate_lsp_popup_row(rebuild_i)
+        assert prism_wait_status(mut lsp, mut app, "server command executed", 4000000000u64)
+
+        // Code actions for the missing import, then apply its WorkspaceEdit.
+        assert app.open_path(cpath)
+        let td0 = std.perf.now_ns()
+        while std.perf.now_ns() - td0 < 4000000000u64 {
+            let _ = lsp.tick(mut app)
+            prism_spin_ns(20000000u64)
+            if app.diagnostics.get_view(cpath) is .Some(dl) {
+                if dl.len() > 0 { break }
+            }
+        }
+        let ctext = app.buffers[app.active].doc.to_str()
+        app.buffers[app.active].set_caret((ctext.find("bits") ?? 0) + 1, false)
+        app.request_lsp_code_actions()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        assert app.lsp_popup_title == "code actions"
+        assert app.lsp_popup_rows.len() >= 1
+        app.activate_lsp_popup_row(0)
+        let ta = std.perf.now_ns()
+        while std.perf.now_ns() - ta < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            prism_spin_ns(20000000u64)
+            if app.buffers[app.active].doc.to_str().contains("import bits") { break }
+        }
+        assert app.buffers[app.active].doc.to_str().contains("import bits")
+
+        // Workspace diagnostics covers open files with errors.
+        assert app.open_path(bpath)
+        app.diagnostics.insert(bpath.clone(), [])
+        app.request_lsp_workspace_diagnostics()
+        let tw = std.perf.now_ns()
+        let got_diag = false
+        while std.perf.now_ns() - tw < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            prism_spin_ns(20000000u64)
+            if app.diagnostics.get_view(bpath) is .Some(dl) {
+                if dl.len() > 0 { got_diag = true; break }
+            }
+        }
+        assert got_diag
+
+        LspClient.shutdown(move lsp)
+    }
+}
+
+test "real Prism LSP uses custom workspace language manifest for semantic tokens and symbols" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if find_lsp_binary("prism").is_empty() { return }
+        let td = std.r#test.TempDir.with_prefix("gruv-prism-custom")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let pdir = std.path.join(root, ".prism")
+        std.sys.Fs.make_dir_all(pdir)?
+        let mp = std.path.join(pdir, "languages.json")
+        let manifest = "{\"languages\":[{\"id\":\"lua\",\"name\":\"Lua\",\"extensions\":[\".lua\"],\"keywords\":[\"function\",\"local\",\"end\",\"if\",\"then\",\"return\"],\"types\":[\"integer\"],\"symbol_keywords\":[\"function\"],\"line_comment\":\"--\",\"block_comment\":{\"open\":\"--[[\",\"close\":\"]]\"}}]}"
+        std.sys.write_text(mp, manifest)?
+        let lpath = std.path.join(root, "sample.lua")
+        std.sys.write_text(lpath, "local function greet(name)\n    if name then\n        return name\n    end\n    return \"nobody\"\nend\n\nlocal value = greet(\"world\")\n")?
+        let app = App.new(root)
+        assert app.open_path(lpath)
+        app.cols = 140
+        app.rows = 40
+        app.prism_langs_path = mp.clone()
+        assert app.refresh_prism_languages()
+        app.resync_buffer_languages()
+        assert app.buffers[0].lang_id == "lua"
+        let sp = app.spec_for_path(lpath)
+        assert sp.key == "prism" && sp.language_id == "lua"
+        assert sp.args.contains("--languages") && sp.args.contains(mp)
+        let lsp = LspClient.new()
+        assert prism_wait_ready(mut lsp, mut app, 8000000000u64)
+        let t0 = std.perf.now_ns()
+        while std.perf.now_ns() - t0 < 8000000000u64 {
+            let _ = lsp.tick(mut app)
+            prism_spin_ns(20000000u64)
+            if app.buffers[0].sem_tokens.len() > 0 { break }
+        }
+        assert app.buffers[0].sem_tokens.len() > 0
+        let has_kw = false
+        for tok in app.buffers[0].sem_tokens {
+            if tok.tone == syntax.Tone.Keyword { has_kw = true }
+        }
+        assert has_kw
+
+        app.request_lsp_document_symbols()
+        assert prism_wait_popup(mut lsp, mut app, 4000000000u64)
+        let has_greet = false
+        for row in app.lsp_popup_rows {
+            if row.title == "greet" { has_greet = true }
+        }
+        assert has_greet
+        app.close_lsp_popup()
+
+        // Removing the workspace manifest falls back to normal Lua routing.
+        app.prism_langs = []
+        app.prism_langs_stamp = FileStamp {}
+        app.resync_buffer_languages()
+        assert app.effective_lang_id(lpath) == "lua"
+        assert app.spec_for_path(lpath).key == "lua"
+        LspClient.shutdown(move lsp)
+    }
+}

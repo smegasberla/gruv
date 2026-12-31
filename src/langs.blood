@@ -205,6 +205,9 @@ fn match_lang_ext_or_file(ext: str, base: str, allow_fallback_ext: bool) -> str 
 
 /// Resolves a file path (or bare filename / extension hint like "py" / ".html") to a canonical language ID.
 pub fn lang_id_for_path(path: str) -> str {
+    // Prism's manifest provider also recognizes prism.json and prism-package.json files.
+    let plower = ascii_lower_copy(path)
+    if plower.ends_with(".prism.json") { return "prism-manifest" }
     // When passed a bare hint like "py", "rs", or ".html", treat it as an extension directly.
     let base = base_for(path)
     let ext = ext_for(path)

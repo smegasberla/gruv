@@ -9,21 +9,29 @@ pub fn lang_for_path(path: str) -> str {
 }
 
 /// Canonical language ID for a path (e.g. "python", "csharp", "go", "markdown").
-pub fn Buffer.refresh_language(mut b: Buffer, path: str) {
+pub fn Buffer.apply_language(mut b: Buffer, path: str, lid: str, lcfg: LexCfg, syn_hint: str, ind: u64) {
     b.path = path.clone()
     b.lang_hint = lang_for_path(path)
-    b.lang_id = lang_id_for_path(path)
-    b.lx_cfg = lex_cfg_for_lang_id(b.lang_id)
-    b.indent = indent_for_lang_id(b.lang_id, 4)
-    let hint = lang_syntax_hint(b.lang_id)
+    b.lang_id = lid.clone()
+    b.lx_cfg = lcfg.clone()
+    b.syntax_hint = syn_hint.clone()
+    b.indent = ind
     b.checkpoints.clear()
-    b.checkpoints.push(syntax.start(hint))
+    b.checkpoints.push(syntax.start(if syn_hint.is_empty() { "plain" } else { syn_hint.clone() }))
     b.custom_states.clear()
     b.custom_states.push(0u64)
     b.sem_tokens.clear()
     b.lexed_upto = 1
     b.dirty_from = 0
     b.ensure_checkpoints(b.line_count())
+}
+
+pub fn Buffer.refresh_language(mut b: Buffer, path: str) {
+    let lid = lang_id_for_path(path)
+    let lcfg = lex_cfg_for_lang_id(lid)
+    let hint = lang_syntax_hint(lid)
+    let ind = indent_for_lang_id(lid, 4)
+    b.apply_language(path, lid, lcfg, hint, ind)
 }
 
 /// Lexes line `li` (0-based) into `out` spans using native pkg/syntax or Gruv's custom grammars.
@@ -35,7 +43,7 @@ pub fn Buffer.lex_line_spans(mut b: Buffer, li: u64, line: str, mut out: Vec<syn
         let st = if li < b.custom_states.len() { b.custom_states[li] } else { 0u64 }
         let _ = lex_custom_line(b.lx_cfg, st, line, mut out)
     } else {
-        let lx = if li < b.checkpoints.len() { b.checkpoints[li] } else { syntax.start(lang_syntax_hint(b.lang_id)) }
+        let lx = if li < b.checkpoints.len() { b.checkpoints[li] } else { syntax.start(if b.syntax_hint.is_empty() { lang_syntax_hint(b.lang_id) } else { b.syntax_hint.clone() }) }
         syntax.lex_line(mut lx, line, mut out)
     }
     if !b.sem_tokens.is_empty() {
@@ -235,6 +243,7 @@ pub struct Buffer {
     pub path: str
     pub lang_hint: str
     pub lang_id: str = "generic"
+    pub syntax_hint: str = ""
     pub lx_cfg: LexCfg = lex_cfg_for_lang_id("generic")
     pub custom_states: Vec<u64> = [0]
     pub doc: ui.doc.Document
@@ -270,6 +279,7 @@ pub fn Buffer.new(path: str, text: str) -> Buffer {
         path: path.clone(),
         lang_hint: hint,
         lang_id: lid,
+        syntax_hint: syn_hint.clone(),
         lx_cfg: lcfg,
         custom_states: [0u64],
         doc: ui.doc.Document.new(text.clone(), ui.doc.HistoryLimit { edits: 512, bytes: 16_777_216 }),
@@ -331,7 +341,7 @@ pub fn Buffer.reload_text(mut b: Buffer, new_text: str, stamp: FileStamp) {
     b.dirty_from = 0
     b.lexed_upto = 1
     b.checkpoints.clear()
-    b.checkpoints.push(syntax.start(lang_syntax_hint(b.lang_id)))
+    b.checkpoints.push(syntax.start(if b.syntax_hint.is_empty() { lang_syntax_hint(b.lang_id) } else { b.syntax_hint.clone() }))
     b.custom_states.clear()
     b.custom_states.push(0u64)
     b.sem_tokens.clear()
@@ -417,7 +427,7 @@ pub fn Buffer.sync_lines(mut b: Buffer) {
         b.custom_states.push(0u64)
     }
     if b.checkpoints.is_empty() {
-        b.checkpoints.push(syntax.start(lang_syntax_hint(b.lang_id)))
+        b.checkpoints.push(syntax.start(if b.syntax_hint.is_empty() { lang_syntax_hint(b.lang_id) } else { b.syntax_hint.clone() }))
         b.lexed_upto = 1
     }
     b.cached_rev = rev

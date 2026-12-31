@@ -57,6 +57,14 @@ pub fn shell_spec_for_program(program: str, is_windows: bool) -> ShellSpec {
     ShellSpec { program: program.clone(), args: move args, label }
 }
 
+pub fn resolve_shell_with_setting(is_windows: bool, setting: str) -> ShellSpec needs { std.sys.Env } {
+    let t = std.text.trim(setting)
+    if t.len() > 0u64 {
+        return shell_spec_for_program(t, is_windows)
+    }
+    resolve_shell(is_windows)
+}
+
 pub fn resolve_shell(is_windows: bool) -> ShellSpec needs { std.sys.Env } {
     match std.sys.Env.var_non_empty("GRUV_SHELL") {
         .Some(v) => {
@@ -379,6 +387,8 @@ priv fn term_close_overlays(mut a: App) {
     a.find_open = false
     a.rename_open = false
     a.cmd_open = false
+    a.kb_open = false
+    a.settings_open = false
     a.side_prompt_mode = 0
     a.thumb_active = false
 }

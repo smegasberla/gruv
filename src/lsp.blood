@@ -5,14 +5,34 @@ pub struct CompEntry {
     pub insert_text: str = ""
     pub detail: str = ""
     pub kind: u64 = 1
+    pub resolve_json: str = ""
+    pub additional_edits: str = ""
+    pub encoding: str = "utf-16"
 }
 
 pub struct DiagEntry {
     pub line: u64 = 0
     pub col: u64 = 0
+    pub end_line: u64 = 0
     pub end_col: u64 = 0
+    pub code_json: str = ""
     pub message: str = ""
     pub severity: u64 = 1
+}
+
+/// One selectable row in Gruv's generic LSP result popup. `action` is empty for
+/// informational results, `goto` for jump targets, `edit` for WorkspaceEdit payloads,
+/// `command` for server executeCommand payloads, and `selection` for range expansion.
+pub struct LspRow {
+    pub title: str = ""
+    pub detail: str = ""
+    pub path: str = ""
+    pub line: u64 = 0
+    pub col: u64 = 0
+    pub encoding: str = "utf-16"
+    pub action: str = ""
+    pub payload: str = ""
+    pub command_json: str = ""
 }
 
 pub struct LspSpec {
@@ -104,7 +124,13 @@ pub fn find_lsp_binary(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
 
 pub fn resolve_lsp_spec(path: str) -> LspSpec needs { std.sys.Env, std.sys.Fs } {
     let base = lsp_spec_for_path(path)
-    if base.program.is_empty() { return base }
+    resolve_lsp_spec_with(base)
+}
+
+/// Resolves a concrete `LspSpec` (including dynamic Prism-language specs) to an
+/// installed executable without re-deriving it from the path extension.
+pub fn resolve_lsp_spec_with(base: LspSpec) -> LspSpec needs { std.sys.Env, std.sys.Fs } {
+    if base.program.is_empty() { return base.clone() }
     let full = find_lsp_binary(base.program)
     if full.is_empty() {
         let alts: Vec<str> = []
@@ -123,12 +149,12 @@ pub fn resolve_lsp_spec(path: str) -> LspSpec needs { std.sys.Env, std.sys.Fs } 
             let cand = find_lsp_binary(alts[i])
             if !cand.is_empty() {
                 let args2: Vec<str> = if base.key == "nix" || base.key == "lua" { if alt_args[i].len() > 0 { [alt_args[i].clone()] } else { base.args } } else { base.args }
-                return LspSpec { key: base.key, language_id: base.language_id, program: cand, args: args2, lang_key: base.lang_key }
+                return LspSpec { key: base.key.clone(), language_id: base.language_id.clone(), program: cand, args: args2, lang_key: base.lang_key.clone() }
             }
         }
-        return LspSpec { key: base.key, language_id: base.language_id, program: "", args: base.args, lang_key: base.lang_key }
+        return LspSpec { key: base.key.clone(), language_id: base.language_id.clone(), program: "", args: base.args.clone(), lang_key: base.lang_key.clone() }
     }
-    LspSpec { key: base.key, language_id: base.language_id, program: full, args: base.args, lang_key: base.lang_key }
+    LspSpec { key: base.key.clone(), language_id: base.language_id.clone(), program: full, args: base.args.clone(), lang_key: base.lang_key.clone() }
 }
 
 pub fn keywords_for_lang(lang_key: str) -> Vec<str> {
@@ -218,13 +244,17 @@ pub fn App.show_local_completions(mut a: App, manual: bool) {
     a.comp_all = []
     let b = a.buffers[a.active]
     let prefix = current_word_prefix(b)
-    let spec = lsp_spec_for_path(b.path)
-    let kws = keywords_for_lang(spec.key)
+    let lid = a.effective_lang_id(b.path)
+    let spec = a.spec_for_path(b.path)
+    let kws = match a.get_prism_language(b.path) {
+        .Some(lang) => keywords_for_custom(lang),
+        .None => keywords_for_lang(if lid == "prism" || lid == "prismx" || lid == "facet" || lid == "prism-manifest" { spec.lang_key.clone() } else { lid.clone() }),
+    }
     let seen: Map<str, bool> = Map.new()
     for kw in kws {
         if kw.is_empty() { continue }
         seen.insert(kw.clone(), true)
-        a.comp_all.push(CompEntry { label: kw.clone(), insert_text: kw.clone(), detail: "keyword", kind: 14 })
+        a.comp_all.push(CompEntry { label: kw.clone(), insert_text: kw.clone(), detail: "keyword", kind: 14, resolve_json: "", additional_edits: "", encoding: "utf-16" })
     }
     let text = b.doc.to_str()
     let i: u64 = 0
@@ -238,7 +268,7 @@ pub fn App.show_local_completions(mut a: App, manual: bool) {
                 if w != prefix {
                     if !seen.contains(w) {
                         seen.insert(w.clone(), true)
-                        a.comp_all.push(CompEntry { label: w.clone(), insert_text: w, detail: "buffer", kind: 6 })
+                        a.comp_all.push(CompEntry { label: w.clone(), insert_text: w, detail: "buffer", kind: 6, resolve_json: "", additional_edits: "", encoding: "utf-16" })
                         added += 1
                     }
                 }
@@ -262,17 +292,25 @@ pub fn App.close_completion(mut a: App) {
     a.comp_items = []
 }
 
-pub fn App.accept_completion(mut a: App) -> bool {
+pub fn App.accept_completion(mut a: App) -> bool needs { std.sys.Fs } {
     if !a.comp_open || a.comp_sel >= a.comp_items.len() || a.buffers.is_empty() || a.active >= a.buffers.len() { return false }
     let ins = a.comp_items[a.comp_sel].insert_text.clone()
     let i = a.active
     let start = if a.buffers[i].has_selection() { a.buffers[i].sel_start() } else { word_start_before(a.buffers[i], a.buffers[i].caret) }
     let end = if a.buffers[i].has_selection() { a.buffers[i].sel_end() } else { a.buffers[i].caret }
+    let extra = a.comp_items[a.comp_sel].additional_edits.clone()
+    let extra_enc = a.comp_items[a.comp_sel].encoding.clone()
+    let path = a.buffers[i].path.clone()
     a.buffers[i].anchor = start
     a.buffers[i].caret = end
     let ok = a.buffers[i].replace_selection(ins)
     a.close_completion()
     a.hover_open = false
+    if ok && !extra.is_empty() {
+        let keep = a.buffers[i].caret
+        let _ = apply_text_edits_raw(mut a, path, extra, extra_enc)
+        a.buffers[i].set_caret(keep, false)
+    }
     a.ensure_active_visible()
     ok
 }
@@ -293,6 +331,141 @@ pub fn App.request_hover(mut a: App) {
 
 pub fn App.request_definition(mut a: App) {
     a.lsp_def_now = true
+}
+
+pub fn App.lsp_queue_request(mut a: App, kind: str) {
+    if !a.settings.lsp_enabled {
+        a.status = "LSP is disabled in settings"
+        return
+    }
+    a.lsp_req_queue.push(kind.clone())
+}
+
+pub fn App.request_lsp_format(mut a: App) { a.lsp_queue_request("format") }
+pub fn App.request_lsp_references(mut a: App) { a.lsp_queue_request("references") }
+pub fn App.request_lsp_document_symbols(mut a: App) { a.lsp_queue_request("document_symbol") }
+pub fn App.request_lsp_workspace_symbols(mut a: App) { a.lsp_queue_request("workspace_symbol") }
+pub fn App.request_lsp_code_actions(mut a: App) { a.lsp_queue_request("code_action") }
+pub fn App.request_lsp_signature(mut a: App) { a.lsp_queue_request("signature") }
+pub fn App.request_lsp_selection_range(mut a: App) { a.lsp_queue_request("selection_range") }
+pub fn App.request_lsp_type_definition(mut a: App) { a.lsp_queue_request("type_definition") }
+pub fn App.request_lsp_implementation(mut a: App) { a.lsp_queue_request("implementation") }
+pub fn App.request_lsp_document_highlight(mut a: App) { a.lsp_queue_request("document_highlight") }
+pub fn App.request_lsp_folding_ranges(mut a: App) { a.lsp_queue_request("folding_range") }
+pub fn App.request_lsp_document_links(mut a: App) { a.lsp_queue_request("document_link") }
+pub fn App.request_lsp_code_lenses(mut a: App) { a.lsp_queue_request("code_lens") }
+pub fn App.request_lsp_inlay_hints(mut a: App) { a.lsp_queue_request("inlay_hint") }
+pub fn App.request_lsp_execute_command(mut a: App) { a.lsp_queue_request("server_commands") }
+pub fn App.request_lsp_workspace_diagnostics(mut a: App) { a.lsp_queue_request("workspace_diagnostics") }
+pub fn App.request_lsp_inline_values(mut a: App) { a.lsp_queue_request("inline_value") }
+
+pub fn App.request_lsp_rename(mut a: App) {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let btext = a.buffers[a.active].doc.to_str()
+    let cpos = if a.buffers[a.active].has_selection() { a.buffers[a.active].sel_start() } else { a.buffers[a.active].caret }
+    let (ws, we) = word_span_at(btext, cpos)
+    if we <= ws {
+        a.status = "place caret on an identifier to rename"
+        return
+    }
+    let id = btext[ws..we].clone()
+    a.rename_open = true
+    a.rename_old = id.clone()
+    a.rename_buf = id
+    a.lsp_rename_via_lsp = true
+    a.status = "LSP rename: Enter applies workspace edit"
+    a.thumb_active = false
+}
+
+pub fn App.open_lsp_popup(mut a: App, title: str, rows: Vec<LspRow>) {
+    a.lsp_popup_open = true
+    a.lsp_popup_title = title.clone()
+    a.lsp_popup_rows = rows.clone()
+    a.lsp_popup_sel = 0
+    a.lsp_popup_scroll = 0
+    a.lsp_popup_status = ""
+    a.hover_open = false
+    a.comp_open = false
+}
+
+pub fn App.close_lsp_popup(mut a: App) {
+    a.lsp_popup_open = false
+    a.lsp_popup_rows = []
+    a.lsp_popup_status = ""
+}
+
+pub fn lsp_popup_geom(cols: u64, rows: u64) -> (u64, u64, u64, u64) {
+    let bw = std.num.min<u64>(86, if cols > 6 { cols - 6 } else { 12 })
+    let bh = std.num.min<u64>(18, if rows > 4 { rows - 4 } else { 6 })
+    let bx = if cols > bw { (cols - bw) / 2 } else { 0 }
+    (bx, 2u64, bw, bh)
+}
+
+pub fn lsp_popup_list_rows(rows: u64) -> u64 {
+    let bh = lsp_popup_geom(120, rows).3
+    if bh > 4u64 { bh - 4u64 } else { 1u64 }
+}
+
+pub fn App.handle_lsp_popup_key(mut a: App, code: u32, mods: u8) -> bool needs { std.sys.Fs } {
+    if !a.lsp_popup_open { return false }
+    let ctrl = (mods & terminal.MOD_CTRL) != 0u8
+    if code == terminal.KEY_ESCAPE {
+        a.close_lsp_popup()
+        return false
+    }
+    let n = a.lsp_popup_rows.len()
+    if code == terminal.KEY_UP || (ctrl && matches_letter(code, 'p')) {
+        if a.lsp_popup_sel > 0u64 { a.lsp_popup_sel -= 1u64 } else if n > 0 { a.lsp_popup_sel = n - 1u64 }
+    } else if code == terminal.KEY_DOWN || (ctrl && matches_letter(code, 'n')) {
+        if a.lsp_popup_sel + 1u64 < n { a.lsp_popup_sel += 1u64 } else { a.lsp_popup_sel = 0u64 }
+    } else if code == terminal.KEY_PAGE_UP {
+        let pg = lsp_popup_list_rows(a.rows)
+        if a.lsp_popup_sel > pg { a.lsp_popup_sel -= pg } else { a.lsp_popup_sel = 0u64 }
+    } else if code == terminal.KEY_PAGE_DOWN {
+        let pg = lsp_popup_list_rows(a.rows)
+        if a.lsp_popup_sel + pg < n { a.lsp_popup_sel += pg } else if n > 0 { a.lsp_popup_sel = n - 1u64 }
+    } else if code == terminal.KEY_HOME {
+        a.lsp_popup_sel = 0u64
+    } else if code == terminal.KEY_END {
+        if n > 0 { a.lsp_popup_sel = n - 1u64 }
+    } else if code == terminal.KEY_ENTER || code == 13u32 {
+        if a.lsp_popup_sel < n { a.activate_lsp_popup_row(a.lsp_popup_sel) }
+    }
+    let max_vis = lsp_popup_list_rows(a.rows)
+    if a.lsp_popup_sel < a.lsp_popup_scroll { a.lsp_popup_scroll = a.lsp_popup_sel }
+    if a.lsp_popup_sel >= a.lsp_popup_scroll + max_vis { a.lsp_popup_scroll = a.lsp_popup_sel + 1u64 - max_vis }
+    false
+}
+
+pub fn handle_lsp_popup_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64) -> bool needs { std.sys.Fs } {
+    if !a.lsp_popup_open { return false }
+    let g = lsp_popup_geom(a.cols, a.rows)
+    let n = a.lsp_popup_rows.len()
+    if kind == terminal.MOUSE_SCROLL_UP {
+        if a.lsp_popup_sel > 0u64 { a.lsp_popup_sel -= 1u64 }
+        return true
+    }
+    if kind == terminal.MOUSE_SCROLL_DOWN {
+        if a.lsp_popup_sel + 1u64 < n { a.lsp_popup_sel += 1u64 }
+        return true
+    }
+    if kind == terminal.MOUSE_PRESS && button == 0u8 {
+        if x < g.0 || x >= g.0 + g.2 || y < g.1 || y >= g.1 + g.3 {
+            a.close_lsp_popup()
+            return true
+        }
+        let list_y = g.1 + 3u64
+        let nvis = lsp_popup_list_rows(a.rows)
+        if y >= list_y && y < list_y + nvis {
+            let idx = a.lsp_popup_scroll + (y - list_y)
+            if idx < n {
+                a.lsp_popup_sel = idx
+                a.activate_lsp_popup_row(idx)
+            }
+        }
+        return true
+    }
+    false
 }
 
 pub fn App.jump_next_diagnostic(mut a: App) {
@@ -329,7 +502,7 @@ pub fn App.jump_next_diagnostic(mut a: App) {
 }
 
 /// Handles keys while IntelliSense completion popup is open. Returns true if consumed.
-priv fn handle_comp_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool {
+priv fn handle_comp_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
     if code == terminal.KEY_ESCAPE {
         a.close_completion()
         return true

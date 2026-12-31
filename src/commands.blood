@@ -20,6 +20,26 @@ pub fn command_catalog() -> Vec<CmdDef> {
     out.push(mk_cmd(26, "Terminal: Restart Shell", "Terminal", "ctrl+shift+backtick"))
     out.push(mk_cmd(29, "Terminal: Grow Panel", "Terminal", "ctrl+alt+down"))
     out.push(mk_cmd(30, "Terminal: Shrink Panel", "Terminal", "ctrl+alt+up"))
+    out.push(mk_cmd(31, "App: Settings", "App", "f7"))
+    out.push(mk_cmd(32, "App: Reload Settings from Disk", "App", "reload"))
+    out.push(mk_cmd(33, "Code: Format Document (LSP)", "LSP", "format"))
+    out.push(mk_cmd(34, "Code: Find References", "LSP", "refs"))
+    out.push(mk_cmd(35, "Code: Document Symbols", "LSP", "symbols"))
+    out.push(mk_cmd(36, "Code: Workspace Symbols", "LSP", "workspace"))
+    out.push(mk_cmd(37, "Code: Code Actions", "LSP", "actions"))
+    out.push(mk_cmd(38, "Code: Signature Help", "LSP", "signature"))
+    out.push(mk_cmd(39, "Code: Expand Selection Range", "LSP", "range"))
+    out.push(mk_cmd(40, "Code: Go to Type Definition", "LSP", "type"))
+    out.push(mk_cmd(41, "Code: Go to Implementation", "LSP", "impl"))
+    out.push(mk_cmd(42, "Code: Highlight Occurrences", "LSP", "highlight"))
+    out.push(mk_cmd(43, "Code: Rename Symbol (LSP)", "LSP", "lsprename"))
+    out.push(mk_cmd(44, "Code: Folding Ranges (LSP)", "LSP", "folding"))
+    out.push(mk_cmd(45, "Code: Document Links (LSP)", "LSP", "links"))
+    out.push(mk_cmd(46, "Code: Code Lenses (LSP)", "LSP", "lenses"))
+    out.push(mk_cmd(47, "Code: Inlay Hints (LSP)", "LSP", "hints"))
+    out.push(mk_cmd(48, "Code: Workspace Diagnostics (LSP)", "LSP", "workspacediag"))
+    out.push(mk_cmd(49, "Code: Execute Server Command (LSP)", "LSP", "servercmd"))
+    out.push(mk_cmd(50, "Code: Inline Values (LSP)", "LSP", "inline"))
     out.push(mk_cmd(27, "View: Show All Keybindings", "View", "f8"))
     out.push(mk_cmd(28, "App: Edit Keybindings", "App", "f9"))
     out.push(mk_cmd(1, "Sidebar: Focus File Explorer", "View", "ctrl+o"))
@@ -61,6 +81,7 @@ pub fn App.open_command_palette(mut a: App) {
     a.begin_theme_preview()
     a.cmd_open = true
     a.kb_open = false
+    a.settings_open = false
     a.kb_capture = false
     a.cmd_query = ""
     a.cmd_sel = 0
@@ -93,6 +114,15 @@ pub fn sync_command_theme_preview(mut a: App) {
 }
 
 priv fn keybind_action_for_command(id: u64) -> str {
+    if id == 31 { return "show_settings" }
+    if id == 32 { return "reload_settings" }
+    if id == 35 { return "doc_symbols" }
+    if id == 37 { return "code_actions" }
+    if id == 38 { return "signature_help" }
+    if id == 39 { return "selection_range" }
+    if id == 40 { return "type_definition" }
+    if id == 41 { return "implementation" }
+    if id == 43 { return "lsp_rename" }
     if id == 25 { return "terminal_toggle" }
     if id == 26 { return "terminal_restart" }
     if id == 29 { return "terminal_grow" }
@@ -184,6 +214,26 @@ pub fn App.run_command(mut a: App, id: u64) -> bool needs { std.sys.Fs } {
     } else {
         a.cancel_theme_preview()
     }
+    if id == 31 { a.open_settings_overlay(); return false }
+    if id == 32 { a.reload_settings(); return false }
+    if id == 33 { a.request_lsp_format(); return false }
+    if id == 34 { a.request_lsp_references(); return false }
+    if id == 35 { a.request_lsp_document_symbols(); return false }
+    if id == 36 { a.request_lsp_workspace_symbols(); return false }
+    if id == 37 { a.request_lsp_code_actions(); return false }
+    if id == 38 { a.request_lsp_signature(); return false }
+    if id == 39 { a.request_lsp_selection_range(); return false }
+    if id == 40 { a.request_lsp_type_definition(); return false }
+    if id == 41 { a.request_lsp_implementation(); return false }
+    if id == 42 { a.request_lsp_document_highlight(); return false }
+    if id == 43 { a.request_lsp_rename(); return false }
+    if id == 44 { a.request_lsp_folding_ranges(); return false }
+    if id == 45 { a.request_lsp_document_links(); return false }
+    if id == 46 { a.request_lsp_code_lenses(); return false }
+    if id == 47 { a.request_lsp_inlay_hints(); return false }
+    if id == 48 { a.request_lsp_workspace_diagnostics(); return false }
+    if id == 49 { a.request_lsp_execute_command(); return false }
+    if id == 50 { a.request_lsp_inline_values(); return false }
     if id == 24 { return a.request_quit() }
     if id == 25 { a.toggle_terminal(); return false }
     if id == 26 { a.restart_terminal(); return false }

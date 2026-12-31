@@ -42,6 +42,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     let app = App.new(root)
     app.sidebar.rebuild()
     app.load_custom_themes_at_start()
+    app.load_prism_languages_at_start()
 
     let cfg = tui.RunConfig { title: "gruv", mouse: true, alt_screen: true, kitty: true, probes: true }
     let host: terminal.Host = tui.open_host(cfg)
@@ -60,6 +61,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
 
     let restored = app.load_session_at_start()
     let _ = app.load_keybindings_at_start()
+    let _ = app.load_settings_at_start()
     let startup_args: Vec<str> = Vec.new<str>()
     if !target.is_empty() {
         startup_args.push(target.clone())
@@ -195,6 +197,8 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
         if poll_now >= last_disk_poll + 200000000u64 {
             last_disk_poll = poll_now
             if app.poll_external_changes() { dirty = true }
+            if app.poll_settings_file() { dirty = true }
+            if app.poll_prism_languages() { dirty = true }
         }
         if rt.is_dirty() { dirty = true }
     }
@@ -207,7 +211,8 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
 priv fn start_terminal(mut app: App, mut thost: TermHost, restarting: bool) needs { pty.PtySys, std.sys.Env, std.os.Libc } {
     if restarting || thost.has_session() { thost.close_kill() }
     let is_windows = std.os.target_os() == 2u8
-    let spec = resolve_shell(is_windows)
+    let shell_setting = app.settings.terminal_shell.clone()
+    let spec = resolve_shell_with_setting(is_windows, shell_setting)
     let label = spec.label.clone()
     let rows = std.num.max<u64>(1u64, terminal_content_rows(app))
     let cols = std.num.max<u64>(1u64, terminal_content_cols(app))
@@ -232,8 +237,12 @@ priv fn step_raw(mut app: App, mut rt: tui.Runtime<u8>, bytes: [u8], is_report: 
             app.resize(rt.cols.to_u64(), rt.rows.to_u64())
         }
         match ev {
-            terminal.Event.Key { code, mods, kind } => {
+            terminal.Event.Key { code, mods, kind, us_key, .. } => {
                 app.kitty_keys = rt.keys.cursor.form.kitty_active
+                match us_key {
+                    .Some(uk) => app.last_us_key = uk,
+                    .None => app.last_us_key = 0u32,
+                }
                 if app.handle_key(code, mods, kind) { quit = true }
             },
             terminal.Event.Mouse { kind, button, col, row, mods } => {

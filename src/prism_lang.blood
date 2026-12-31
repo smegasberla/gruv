@@ -1,0 +1,476 @@
+namespace gruv
+
+/// One custom Prism language definition loaded from `.prism/languages.json` (or an explicit
+/// `PRISM_LANGUAGES_FILE` / `GRUV_PRISM_LANGUAGES_FILE`). Gruv derives matching, completion
+/// vocabulary, comment syntax, and LSP routing from this data instead of hardcoding language IDs.
+pub struct PrismLanguage {
+    pub id: str = ""
+    pub name: str = ""
+    pub aliases: Vec<str> = []
+    pub extensions: Vec<str> = []
+    pub filenames: Vec<str> = []
+    pub syntax: str = ""
+    pub keywords: Vec<str> = []
+    pub types: Vec<str> = []
+    pub symbol_keywords: Vec<str> = []
+    pub line_comment: str = ""
+    pub block_open: str = ""
+    pub block_close: str = ""
+    pub string_delimiters: str = "\"'"
+    pub case_sensitive: bool = true
+    pub has_line_comment: bool = false
+    pub has_block_comment: bool = false
+}
+
+fn join_space(items: [str]) -> str {
+    let out = ""
+    for it in items {
+        if it.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(it)
+    }
+    out
+}
+
+fn join_comma(items: [str]) -> str {
+    let out = ""
+    for it in items {
+        if it.is_empty() { continue }
+        if !out.is_empty() { out.push(",") }
+        out.push(it)
+    }
+    out
+}
+
+fn normalize_ext(raw: str) -> str {
+    let t = ascii_lower_copy(raw.trim())
+    if t.is_empty() { return "" }
+    if t.starts_with(".") { return t }
+    ".${t}"
+}
+
+fn parse_str_array(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = Vec.new<str>()
+    let fo = c.get_field(key)?
+    if fo is .Some(field) {
+        if field.kind()? == std.json.Kind.Array {
+            let it = field
+            loop {
+                let .Some(el) = it.next_elem()? else { break }
+                if el.kind()? == std.json.Kind.Str {
+                    let s = el.as_str()?
+                    if !s.is_empty() { out.push(s) }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_prism_language(el: std.json.Cursor) -> PrismLanguage fails { std.json.Bad } {
+    if el.kind()? != std.json.Kind.Object {
+        fail std.json.Bad { at: 0, field: .None, expected: "object", found: .Str }
+    }
+    let id = el.str_or("id", "")?
+    if id.is_empty() {
+        fail std.json.Bad { at: 0, field: .None, expected: "language id", found: .Str }
+    }
+    let name = el.str_or("name", id)?
+    let mut_lang = PrismLanguage {
+        id: id.clone(),
+        name: name.clone(),
+        aliases: parse_str_array(el, "aliases")?,
+        extensions: parse_str_array(el, "extensions")?,
+        filenames: parse_str_array(el, "filenames")?,
+        syntax: el.str_or("syntax", "")?,
+        keywords: parse_str_array(el, "keywords")?,
+        types: parse_str_array(el, "types")?,
+        symbol_keywords: parse_str_array(el, "symbol_keywords")?,
+        line_comment: "",
+        block_open: "",
+        block_close: "",
+        string_delimiters: el.str_or("string_delimiters", "\"'")?,
+        case_sensitive: el.bool_or("case_sensitive", true)?,
+        has_line_comment: false,
+        has_block_comment: false,
+    }
+    if el.get_field("line_comment")? is .Some(lc) {
+        if lc.kind()? == std.json.Kind.Str {
+            let v = lc.as_str()?
+            if !v.is_empty() {
+                mut_lang.line_comment = v
+                mut_lang.has_line_comment = true
+            }
+        }
+    }
+    if el.get_field("block_comment")? is .Some(bc) {
+        if bc.kind()? == std.json.Kind.Object {
+            let o = bc.str_or("open", "")?
+            let cl = bc.str_or("close", "")?
+            if !o.is_empty() && !cl.is_empty() {
+                mut_lang.block_open = o
+                mut_lang.block_close = cl
+                mut_lang.has_block_comment = true
+            }
+        }
+    }
+    if !mut_lang.has_block_comment {
+        let o = el.str_or("block_comment_open", "")?
+        let cl = el.str_or("block_comment_close", "")?
+        if !o.is_empty() && !cl.is_empty() {
+            mut_lang.block_open = o
+            mut_lang.block_close = cl
+            mut_lang.has_block_comment = true
+        }
+    }
+    mut_lang
+}
+
+fn parse_prism_languages_inner(text: str) -> Vec<PrismLanguage> fails { std.json.Bad } {
+    let out: Vec<PrismLanguage> = Vec.new<PrismLanguage>()
+    let bytes: [u8] = text
+    let c = std.json.Cursor.new(bytes)
+    let arr = if c.kind()? == std.json.Kind.Array {
+        c
+    } else if c.kind()? == std.json.Kind.Object {
+        match c.get_field("languages")? {
+            .Some(f) => f,
+            .None => return out,
+        }
+    } else {
+        return out
+    }
+    if arr.kind()? != std.json.Kind.Array { return out }
+    let it = arr
+    loop {
+        let .Some(el) = it.next_elem()? else { break }
+        let parsed: Option<PrismLanguage> = try {
+            .Some(parse_prism_language(el)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        if parsed is .Some(mut_lang) {
+            let norm: Vec<str> = Vec.new<str>()
+            for e in mut_lang.extensions {
+                let n = normalize_ext(e)
+                if !n.is_empty() { norm.push(move n) }
+            }
+            mut_lang.extensions = move norm
+            for i in 0..mut_lang.aliases.len() {
+                mut_lang.aliases[i] = ascii_lower_copy(mut_lang.aliases[i])
+            }
+            for i in 0..mut_lang.filenames.len() {
+                mut_lang.filenames[i] = ascii_lower_copy(mut_lang.filenames[i])
+            }
+            out.push(move mut_lang)
+        }
+    }
+    out
+}
+
+/// Parses a Prism custom-language manifest: either a bare array or `{ "languages": [...] }`.
+pub fn parse_prism_languages(text: str) -> Vec<PrismLanguage> {
+    let res: Vec<PrismLanguage> = try {
+        parse_prism_languages_inner(text)?
+    } catch {
+        std.json.Bad { .. } => Vec.new<PrismLanguage>(),
+    }
+    res
+}
+
+pub fn prism_languages_file_path(root: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("GRUV_PRISM_LANGUAGES_FILE") is .Some(p) {
+        if !p.is_empty() { return p.clone() }
+    }
+    if std.sys.Env.var("PRISM_LANGUAGES_FILE") is .Some(p) {
+        if !p.is_empty() { return p.clone() }
+    }
+    if std.sys.Env.var("PRISM_LANGUAGES_CONFIG") is .Some(p) {
+        if !p.is_empty() { return p.clone() }
+    }
+    if root.is_empty() { return "" }
+    std.path.join(std.path.join(root, ".prism"), "languages.json")
+}
+
+pub fn load_prism_languages_file(path: str) -> Vec<PrismLanguage> needs { std.sys.Fs } {
+    let empty: Vec<PrismLanguage> = Vec.new<PrismLanguage>()
+    if path.is_empty() { return empty }
+    let opt_text: Option<str> = try std.sys.Fs.read_text(path)
+    if opt_text is .Some(text) {
+        return parse_prism_languages(text)
+    }
+    empty
+}
+
+pub fn PrismLanguage.matches_path(lang: PrismLanguage, path: str) -> bool {
+    let lower = ascii_lower_copy(path)
+    let ext = match (try std.path.extension(lower)) {
+        .Ok(e) => ".${e}",
+        .Err(_) => "",
+    }
+    let base = match (try std.path.file_name(lower)) {
+        .Ok(b) => b,
+        .Err(_) => "",
+    }
+    if base.len() > 0 {
+        for f in lang.filenames {
+            if f == base { return true }
+        }
+    }
+    if ext.len() > 0 {
+        for e in lang.extensions {
+            if e == ext { return true }
+        }
+    }
+    // Bare extension or language-id/alias hints (for completion routing or tooling).
+    let clean = if lower.starts_with(".") { lower[1..lower.len()].clone() } else { lower.clone() }
+    if !clean.contains("/") {
+        if clean == ascii_lower_copy(lang.id) { return true }
+        for a in lang.aliases {
+            if a == clean { return true }
+        }
+        for e in lang.extensions {
+            if e.len() > 1 && e[1..e.len()] == clean { return true }
+        }
+    }
+    false
+}
+
+pub fn prism_spec_for_language(lang: PrismLanguage, cfg_path: str) -> LspSpec {
+    let args: Vec<str> = ["lsp", "--quiet"]
+    if !cfg_path.is_empty() {
+        args.push("--languages")
+        args.push(cfg_path.clone())
+    }
+    LspSpec {
+        key: "prism",
+        language_id: lang.id.clone(),
+        program: "prism",
+        args,
+        lang_key: lang.id.clone(),
+    }
+}
+
+/// Converts a Prism custom-language definition into Gruv's generic LangDef/LexCfg shape.
+pub fn prism_lang_def(lang: PrismLanguage) -> LangDef {
+    let syn = if lang.syntax == "prism" || lang.syntax == "prismx" || lang.syntax == "facet" || lang.syntax == "c" || lang.syntax == "cpp" || lang.syntax == "json" || lang.syntax == "markdown" || lang.syntax == "prism-manifest" {
+        lang.syntax.clone()
+    } else {
+        ""
+    }
+    let style = if lang.syntax == "markdown" { "markdown" } else { "code" }
+    let line_cmt = if lang.has_line_comment {
+        lang.line_comment.clone()
+    } else if lang.syntax == "facet" {
+        "#"
+    } else if lang.syntax == "prism" || lang.syntax == "prismx" || lang.syntax == "c" || lang.syntax == "cpp" || lang.syntax == "json" || lang.syntax == "prism-manifest" {
+        "//"
+    } else {
+        ""
+    }
+    let block_open = if lang.has_block_comment {
+        lang.block_open.clone()
+    } else if lang.syntax == "prism" || lang.syntax == "prismx" || lang.syntax == "facet" || lang.syntax == "c" || lang.syntax == "cpp" {
+        "/*"
+    } else {
+        ""
+    }
+    let block_close = if lang.has_block_comment {
+        lang.block_close.clone()
+    } else if block_open == "/*" {
+        "*/"
+    } else {
+        ""
+    }
+    let sq = lang.string_delimiters.contains("'")
+    let tq = lang.string_delimiters.contains("\"")
+    let bq = lang.string_delimiters.contains("`")
+    let icon = icon_for_prism_syntax(lang.syntax)
+    LangDef {
+        id: lang.id.clone(),
+        exts: join_space(lang.extensions),
+        files: join_space(lang.filenames),
+        syn,
+        style: style.clone(),
+        indent: 4u64,
+        line_cmt,
+        block_open,
+        block_close,
+        squote: sq,
+        triple: tq,
+        bquote: bq,
+        nest_block: false,
+        lua_long: false,
+        dollar_char: false,
+        char_short: false,
+        icon: icon.0,
+        color: icon.1,
+        kw: join_space(lang.keywords),
+        types: join_space(lang.types),
+        consts: "true false",
+    }
+}
+
+fn icon_for_prism_syntax(syntax: str) -> (str, u32) {
+    if syntax == "prism" { ("\u{f219}", 0x7DD3FC) }
+    else if syntax == "prismx" { ("\u{f1b3}", 0xC4B5FD) }
+    else if syntax == "facet" { ("\u{f085}", 0xF0ABFC) }
+    else if syntax == "prism-manifest" { ("\u{e60b}", 0xEDB55E) }
+    else { ("\u{f219}", 0x7DD3FC) }
+}
+
+pub fn App.get_prism_language(a: App, path: str) -> Option<PrismLanguage> {
+    for i in 0..a.prism_langs.len() {
+        if a.prism_langs[i].matches_path(path) {
+            return Option<PrismLanguage>.Some(copy_prism_lang(a.prism_langs[i]))
+        }
+    }
+    Option<PrismLanguage>.None
+}
+
+fn copy_prism_lang(lang: PrismLanguage) -> PrismLanguage {
+    let aliases: Vec<str> = Vec.new<str>()
+    for x in lang.aliases { aliases.push(x.clone()) }
+    let extensions: Vec<str> = Vec.new<str>()
+    for x in lang.extensions { extensions.push(x.clone()) }
+    let filenames: Vec<str> = Vec.new<str>()
+    for x in lang.filenames { filenames.push(x.clone()) }
+    let keywords: Vec<str> = Vec.new<str>()
+    for x in lang.keywords { keywords.push(x.clone()) }
+    let types: Vec<str> = Vec.new<str>()
+    for x in lang.types { types.push(x.clone()) }
+    let symbols: Vec<str> = Vec.new<str>()
+    for x in lang.symbol_keywords { symbols.push(x.clone()) }
+    PrismLanguage {
+        id: lang.id.clone(), name: lang.name.clone(), aliases, extensions, filenames,
+        syntax: lang.syntax.clone(), keywords, types, symbol_keywords: symbols,
+        line_comment: lang.line_comment.clone(), block_open: lang.block_open.clone(),
+        block_close: lang.block_close.clone(), string_delimiters: lang.string_delimiters.clone(),
+        case_sensitive: lang.case_sensitive, has_line_comment: lang.has_line_comment,
+        has_block_comment: lang.has_block_comment,
+    }
+}
+
+pub fn App.effective_lang_id(a: App, path: str) -> str {
+    match a.get_prism_language(path) {
+        .Some(lang) => lang.id,
+        .None => lang_id_for_path(path),
+    }
+}
+
+pub fn App.lang_def_for(a: App, id: str) -> Option<LangDef> {
+    for i in 0..a.prism_langs.len() {
+        if a.prism_langs[i].id == id {
+            return Option<LangDef>.Some(prism_lang_def(copy_prism_lang(a.prism_langs[i])))
+        }
+    }
+    lang_def_by_id(id)
+}
+
+pub fn App.syntax_hint_for_lang(a: App, id: str) -> str {
+    match a.lang_def_for(id) {
+        .Some(d) => if d.syn.is_empty() { "plain" } else { d.syn },
+        .None => "plain",
+    }
+}
+
+pub fn App.lex_cfg_for_lang(a: App, path: str, id: str) -> LexCfg {
+    match a.lang_def_for(id) {
+        .Some(d) => make_lex_cfg(d),
+        .None => lex_cfg_for_lang_id(lang_id_for_path(path)),
+    }
+}
+
+fn make_lex_cfg(d: LangDef) -> LexCfg {
+    let custom = d.syn.len() == 0
+    LexCfg {
+        id: d.id.clone(), custom, style: d.style.clone(), line_cmt: d.line_cmt.clone(), block_open: d.block_open.clone(),
+        block_close: d.block_close.clone(), squote: d.squote, triple: d.triple, bquote: d.bquote,
+        nest_block: d.nest_block, lua_long: d.lua_long, dollar_char: d.dollar_char,
+        char_short: d.char_short, kw: d.kw.clone(), types: d.types.clone(), consts: d.consts.clone(),
+    }
+}
+
+pub fn App.indent_for_lang(a: App, id: str) -> u64 {
+    if a.settings.editor_indent > 0u64 { return a.settings.editor_indent }
+    match a.lang_def_for(id) {
+        .Some(d) => d.indent,
+        .None => 4u64,
+    }
+}
+
+pub fn App.spec_for_path(a: App, path: str) -> LspSpec {
+    match a.get_prism_language(path) {
+        .Some(lang) => prism_spec_for_language(lang, a.prism_langs_path),
+        .None => lsp_spec_for_path(path),
+    }
+}
+
+pub fn App.refresh_prism_languages(mut a: App) -> bool needs { std.sys.Fs } {
+    let path = a.prism_langs_path.clone()
+    if path.is_empty() { return false }
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        if a.prism_langs.len() > 0 {
+            a.prism_langs = []
+            a.prism_langs_stamp = FileStamp {}
+            a.lsp_restart_req = true
+            a.resync_buffer_languages()
+            return true
+        }
+        return false
+    }
+    let prev = a.prism_langs.len()
+    let prev_path = a.prism_langs_path.clone()
+    let prev_stamp = a.prism_langs_stamp
+    let langs = load_prism_languages_file(path)
+    a.prism_langs = move langs
+    match file_stamp_at(path) {
+        .Some(st) => a.prism_langs_stamp = st,
+        .None => a.prism_langs_stamp = FileStamp {},
+    }
+    a.resync_buffer_languages()
+    if prev != a.prism_langs.len() || prev_path != a.prism_langs_path || prev_stamp != a.prism_langs_stamp {
+        a.lsp_restart_req = true
+    }
+    true
+}
+
+pub fn App.load_prism_languages_at_start(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    let path = prism_languages_file_path(a.sidebar.root)
+    a.prism_langs_path = path.clone()
+    if !path.is_empty() {
+        let _ = a.refresh_prism_languages()
+    }
+}
+
+pub fn App.poll_prism_languages(mut a: App) -> bool needs { std.sys.Fs } {
+    let path = a.prism_langs_path.clone()
+    if path.is_empty() { return false }
+    let st_opt = file_stamp_at(path)
+    if st_opt is .Some(st) && st != a.prism_langs_stamp {
+        return a.refresh_prism_languages()
+    }
+    if st_opt is .None && a.prism_langs.len() > 0 {
+        return a.refresh_prism_languages()
+    }
+    false
+}
+
+pub fn App.resync_buffer_languages(mut a: App) {
+    for i in 0..a.buffers.len() {
+        let p = a.buffers[i].path.clone()
+        let lid = a.effective_lang_id(p)
+        let lcfg = a.lex_cfg_for_lang(p, lid)
+        let hint = a.syntax_hint_for_lang(lid)
+        let ind = a.indent_for_lang(lid)
+        a.buffers[i].apply_language(p, lid, lcfg, hint, ind)
+    }
+}
+
+pub fn keywords_for_custom(lang: PrismLanguage) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for k in lang.keywords { out.push(k.clone()) }
+    for t in lang.types { out.push(t.clone()) }
+    out
+}

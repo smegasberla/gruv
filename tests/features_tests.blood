@@ -103,9 +103,9 @@ test "lsp spec mapping covers languages and uri/position helpers roundtrip" {
 
     let t = "a€b\nc🙂d\n"
     let off = t.find("d") ?? 0
-    let (ln, ch) = offset_to_lsp_pos(t, off)
+    let (ln, ch) = offset_to_lsp_pos_enc(t, off, "utf-16")
     assert ln == 1
-    assert lsp_pos_to_offset(t, ln, ch) == off
+    assert lsp_pos_to_offset_enc(t, ln, ch, "utf-16") == off
 }
 
 test "local IntelliSense completion works for every language and accepts with Enter" {

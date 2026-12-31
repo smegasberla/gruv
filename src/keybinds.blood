@@ -53,6 +53,8 @@ pub fn default_keybinds() -> Vec<KeybindEntry> {
     out.push(mk_keybind(KeybindSeed { id: "palette.f1", action: "cmd_palette", title: "View: Open Command Palette (F1)", group: "View", chord: "f1" }))
     out.push(mk_keybind(KeybindSeed { id: "palette.ctrl_shift_p", action: "cmd_palette", title: "View: Open Command Palette (Ctrl+Shift+P)", group: "View", chord: "ctrl+shift+p" }))
     out.push(mk_keybind(KeybindSeed { id: "palette.alt_x", action: "cmd_palette", title: "View: Open Command Palette (Alt+X)", group: "View", chord: "alt+x" }))
+    out.push(mk_keybind(KeybindSeed { id: "settings.show", action: "show_settings", title: "App: Settings", group: "App", chord: "f7" }))
+    out.push(mk_keybind(KeybindSeed { id: "settings.reload", action: "reload_settings", title: "App: Reload Settings from Disk", group: "App", chord: "" }))
     out.push(mk_keybind(KeybindSeed { id: "keybinds.show", action: "show_keybinds", title: "View: Show All Keybindings", group: "View", chord: "f8" }))
     out.push(mk_keybind(KeybindSeed { id: "keybinds.edit", action: "edit_keybinds", title: "App: Edit Keybindings", group: "App", chord: "f9" }))
     out.push(mk_keybind(KeybindSeed { id: "app.quit", action: "quit", title: "App: Quit Gruv", group: "App", chord: "ctrl+q" }))
@@ -262,12 +264,13 @@ priv fn entry_matches_key(e: KeybindEntry, code: u32, mods: u8) -> bool {
 
 /// True when any entry bound to `action` matches this key chord.
 pub fn keybind_matches(a: App, action: str, code: u32, mods: u8) -> bool {
+    let match_code = if a.settings.keymap_mode == "physical" && a.last_us_key != 0u32 { a.last_us_key } else { code }
     for e in a.keybinds {
         if e.action != action { continue }
         if e.key_code == '/' && action == "comment" && (mods & terminal.MOD_CTRL) != 0u8 && (code == '/' || code == '_' || code == 31u32) {
             return true
         }
-        if entry_matches_key(e, code, mods) { return true }
+        if entry_matches_key(e, match_code, mods) { return true }
     }
     false
 }
@@ -332,6 +335,10 @@ priv fn set_chord_at(mut a: App, idx: u64, chord: str) {
     a.keybinds[idx].key_mods = parsed.1
 }
 
+pub fn set_keybind_chord_at(mut a: App, idx: u64, chord: str) {
+    set_chord_at(mut a, idx, chord)
+}
+
 /// Keybinding overrides path, honoring GRUV_KEYBINDINGS_FILE and platform config dirs.
 pub fn keybindings_file_path(root: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var("GRUV_KEYBINDINGS_FILE") is .Some(p) {
@@ -369,7 +376,12 @@ pub fn App.save_keybindings(mut a: App) needs { std.sys.Fs } {
     }
     let res: Result<(), std.sys.IoError> = try std.sys.write_text(path, json)
     match res {
-        .Ok(_) => (),
+        .Ok(_) => {
+            if !a.settings_path.is_empty() {
+                a.collect_keybind_overrides()
+                let _ = a.save_settings()
+            }
+        },
         .Err(_) => (),
     }
 }
@@ -403,6 +415,7 @@ pub fn App.open_keybind_overlay(mut a: App, edit_mode: bool) needs { std.sys.Fs 
     a.cancel_theme_preview()
     a.close_completion()
     a.cmd_open = false
+    a.settings_open = false
     a.lens_open = false
     a.find_open = false
     a.rename_open = false

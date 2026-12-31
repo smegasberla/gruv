@@ -647,8 +647,8 @@ pub fn App.preview_theme_at(mut a: App, ti: u64) -> bool {
     true
 }
 
-/// Applies a palette by theme id without touching status text.
-pub fn App.apply_theme_by_id(mut a: App, id: str) -> bool needs { std.sys.Fs } {
+/// Switches the active palette without persisting session or settings files.
+pub fn App.set_theme_palette(mut a: App, id: str) -> bool {
     let found: i64 = -1
     let i: u64 = 0
     while i < a.themes.len() {
@@ -663,6 +663,12 @@ pub fn App.apply_theme_by_id(mut a: App, id: str) -> bool needs { std.sys.Fs } {
     a.palette = a.themes[ti].palette.clone()
     a.theme_id = a.themes[ti].id.clone()
     a.theme_name = a.themes[ti].name.clone()
+    true
+}
+
+/// Applies a palette by theme id without touching status text.
+pub fn App.apply_theme_by_id(mut a: App, id: str) -> bool needs { std.sys.Fs } {
+    if !a.set_theme_palette(id) { return false }
     a.save_session()
     true
 }
@@ -734,9 +740,9 @@ pub fn App.reload_custom_themes(mut a: App) -> u64 needs { std.sys.Fs } {
     }
     if current_exists {
         let id = a.theme_id.clone()
-        let _ = a.apply_theme_by_id(id)
+        let _ = a.set_theme_palette(id)
     } else {
-        let _ = a.apply_theme_by_id("ember-darkroom")
+        let _ = a.set_theme_palette("ember-darkroom")
     }
     count
 }

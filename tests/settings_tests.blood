@@ -1,0 +1,231 @@
+namespace gruv
+
+test "settings path honors GRUV_SETTINGS_FILE and platform config directories" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.unset("GRUV_SETTINGS_FILE")
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        std.sys.Env.Test.unset("APPDATA")
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert settings_file_path("/proj") == "/home/tester/.config/gruv/settings.json"
+
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg")
+        assert settings_file_path("/proj") == "/xdg/gruv/settings.json"
+
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        std.sys.Env.Test.set("APPDATA", "/appdata")
+        assert settings_file_path("/proj") == "/appdata/gruv/settings.json"
+
+        std.sys.Env.Test.set("GRUV_SETTINGS_FILE", "/tmp/explicit.json")
+        assert settings_file_path("/proj") == "/tmp/explicit.json"
+    }
+}
+
+test "partial settings JSON applies live and preserves defaults" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-settings")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let sp = std.path.join(root, "settings.json")
+        let note = std.path.join(root, "note.txt")
+        std.sys.write_text(note, "one\ntwo\n")?
+        let raw = "{\"theme\":\"tokyo-night\",\"custom_theme_dirs\":[\"/tmp/gruv-themes\"],\"sidebar_visible\":false,\"sidebar_width\":34,\"terminal_height\":14,\"terminal_shell\":\"/bin/zsh\",\"editor_indent\":2,\"auto_close\":false,\"auto_complete\":false,\"lsp_enabled\":false,\"nerd_fonts\":false,\"keymap_mode\":\"physical\",\"keybinds\":[{\"id\":\"settings.show\",\"chord\":\"ctrl+shift+s\"}]}"
+        std.sys.write_text(sp, raw)?
+
+        let app = App.new(root)
+        app.cols = 120
+        app.rows = 40
+        app.session_path = std.path.join(root, "session.json")
+        assert app.open_path(note)
+        app.settings_path = sp.clone()
+        assert app.reload_settings_from_disk()
+        assert app.theme_id == "tokyo-night"
+        assert app.palette.bg == terminal.hex_color(0x1A1B26)
+        assert !app.sidebar.visible
+        assert app.sidebar.width == 34u64
+        assert app.term_height == 14u64
+        assert app.settings.terminal_shell == "/bin/zsh"
+        assert app.settings.editor_indent == 2u64
+        assert app.buffers[0].indent == 2u64
+        assert !app.settings.auto_close
+        assert !app.settings.auto_complete
+        assert !app.settings.lsp_enabled
+        assert !app.settings.nerd_fonts
+        assert app.settings.keymap_mode == "physical"
+        assert app.settings.version == 1u64
+        assert app.settings.custom_theme_dirs.len() == 1
+        assert app.custom_theme_dirs.len() == 1
+        assert keybind_primary_hint(app, "show_settings") == "ctrl+shift+s"
+
+        // Save round-trips every setting through pretty JSON.
+        app.settings.sidebar_width = 44u64
+        assert app.save_settings()
+        assert std.sys.Fs.exists(sp)?
+        let saved = std.sys.Fs.read_text(sp)?
+        let st: Settings = std.json.decode<Settings>(saved)?
+        assert st.sidebar_width == 44u64
+        assert st.theme == "tokyo-night"
+
+        // Invalid JSON keeps the running configuration untouched.
+        std.sys.write_text(sp, "{not-json")?
+        assert !app.reload_settings_from_disk()
+        assert app.theme_id == "tokyo-night"
+        assert app.settings.sidebar_width == 44u64
+        assert !app.settings.lsp_enabled
+
+        // External edits polled at runtime reload and apply.
+        let updated = "{\"theme\":\"tokyo-night\",\"sidebar_visible\":true,\"sidebar_width\":40,\"terminal_height\":12,\"editor_indent\":0,\"lsp_enabled\":true,\"keybinds\":[]}\n"
+        std.sys.write_text(sp, updated)?
+        assert app.poll_settings_file()
+        assert app.settings.sidebar_width == 40u64
+        assert app.sidebar.width == 40u64
+        assert app.term_height == 12u64
+        assert app.sidebar.visible
+        assert app.settings.lsp_enabled
+        assert app.buffers[0].indent == 4u64
+        let reread: Settings = std.json.decode<Settings>(std.sys.Fs.read_text(sp)?)?
+        assert reread.sidebar_width == 40u64
+        assert reread.terminal_height == 12u64
+        // Removed keybind override falls back to the default chord.
+        assert keybind_primary_hint(app, "show_settings") == "f7"
+    }
+}
+
+test "settings overlay edits saves reloads resets and handles mouse" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-settings-ui")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let sp = std.path.join(root, "settings.json")
+        let app = App.new(root)
+        app.cols = 120
+        app.rows = 40
+        app.settings_path = sp.clone()
+        app.open_settings_overlay()
+        assert app.settings_open
+
+        // Row 1 toggles sidebar visibility and persists immediately.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        assert app.settings_sel == 1u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_RIGHT, 0)
+        assert !app.settings.sidebar_visible
+        assert !app.sidebar.visible
+        assert std.sys.Fs.exists(sp)?
+        let s1 = std.sys.Fs.read_text(sp)?
+        let v1: Settings = std.json.decode<Settings>(s1)?
+        assert !v1.sidebar_visible
+
+        // Row 2 adjusts width.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        let _ = app.handle_settings_overlay_key(terminal.KEY_RIGHT, 0)
+        assert app.settings.sidebar_width == 28u64
+        assert app.sidebar.width == 28u64
+
+        // Row 0 theme prompt accepts text.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_HOME, 0)
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings_prompt
+        for ch in "tokyo-night".chars() {
+            let _ = app.handle_settings_overlay_key(ch, 0)
+        }
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert !app.settings_prompt
+        assert app.theme_id == "tokyo-night"
+
+        // Row 11 custom theme dirs commits a comma-separated list live.
+        let d1dir = std.path.join(root, "themes-a")
+        let d2dir = std.path.join(root, "themes-b")
+        app.settings.custom_theme_dirs = [d1dir.clone()]
+        let _ = app.handle_settings_overlay_key(terminal.KEY_HOME, 0)
+        for _ in 0..11 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 11u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings_prompt
+        app.settings_prompt_text = "${d1dir},${d2dir}"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.custom_theme_dirs.len() == 2
+        assert app.custom_theme_dirs.len() == 2
+
+        // Row 14 opens the keybinding editor.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_END, 0)
+        assert app.settings_sel == 14u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.kb_open
+        assert !app.settings_open
+
+        // Mouse row click toggles and outside click closes.
+        app.open_settings_overlay()
+        let g = settings_box_geom(app.cols, app.rows)
+        let row_x = g.0 + g.2 - 4u64
+        let y_row1 = g.1 + 3u64 + 1u64
+        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, row_x, y_row1)
+        assert app.settings_open
+        app.settings.sidebar_visible = false
+        app.sidebar.visible = false
+        // Clicking the right half of row 1 toggles back on.
+        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, row_x, y_row1)
+        assert app.settings.sidebar_visible
+        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, 1u64, 1u64)
+        assert !app.settings_open
+
+        // Reset defaults restores theme, layout and keymap.
+        app.open_settings_overlay()
+        for _ in 0..13 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 13u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.theme_id == "ember-darkroom"
+        assert app.settings.sidebar_visible
+        assert app.settings.sidebar_width == 26u64
+        assert app.settings.keymap_mode == "character"
+        assert app.settings.custom_theme_dirs.len() == 0
+    }
+}
+
+test "keybindings persist through central settings and override reloads reset to defaults" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-settings-keys")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let sp = std.path.join(root, "settings.json")
+        let app = App.new(root)
+        app.settings_path = sp.clone()
+        app.keybind_path = std.path.join(root, "keybindings.json")
+        app.settings.theme = "ember-darkroom"
+        let idx = keybind_index_by_id(app, "settings.show")
+        assert idx >= 0
+        set_keybind_chord_at(mut app, idx.to_u64(), "ctrl+shift+s")
+        app.save_keybindings()
+        assert std.sys.Fs.exists(sp)?
+        let raw = std.sys.Fs.read_text(sp)?
+        let st: Settings = std.json.decode<Settings>(raw)?
+        assert st.keybinds.len() > 0
+        let found_bind = false
+        for b in st.keybinds {
+            if b.id == "settings.show" && b.chord == "ctrl+shift+s" { found_bind = true }
+        }
+        assert found_bind
+
+        let cleared = "{\"theme\":\"ember-darkroom\",\"keybinds\":[]}"
+        std.sys.write_text(sp, cleared)?
+        assert app.reload_settings_from_disk()
+        assert keybind_primary_hint(app, "show_settings") == "f7"
+    }
+}
+
+test "load_settings_at_start reads GRUV_SETTINGS_FILE" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-settings-start")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let sp = std.path.join(root, "custom-settings.json")
+        std.sys.write_text(sp, "{\"theme\":\"tokyo-night\",\"sidebar_width\":31}")?
+        std.sys.Env.Test.set("GRUV_SETTINGS_FILE", sp)
+        let app = App.new(root)
+        app.cols = 120
+        app.rows = 40
+        assert app.load_settings_at_start()
+        assert app.settings_path == sp
+        assert app.settings_file_present
+        assert app.settings.sidebar_width == 31u64
+        assert app.theme_id == "tokyo-night"
+    }
+}

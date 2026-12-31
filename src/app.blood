@@ -104,6 +104,21 @@ pub struct App {
     pub kb_scroll: u64 = 0
     pub kb_capture: bool = false
     pub kb_status: str = ""
+    pub settings: Settings = Settings {}
+    pub settings_path: str = ""
+    pub settings_file_present: bool = false
+    pub settings_stamp: FileStamp = FileStamp {}
+    pub settings_open: bool = false
+    pub settings_sel: u64 = 0
+    pub settings_scroll: u64 = 0
+    pub settings_prompt: bool = false
+    pub settings_prompt_row: u64 = 0
+    pub settings_prompt_text: str = ""
+    pub settings_status: str = ""
+    pub last_us_key: u32 = 0
+    pub prism_langs: Vec<PrismLanguage> = []
+    pub prism_langs_stamp: FileStamp = FileStamp {}
+    pub prism_langs_path: str = ""
     pub comp_open: bool = false
     pub comp_manual: bool = false
     pub comp_prefix: str = ""
@@ -116,6 +131,21 @@ pub struct App {
     pub lsp_hover_now: bool = false
     pub lsp_def_now: bool = false
     pub lsp_restart_req: bool = false
+    pub lsp_save_now: bool = false
+    pub lsp_on_type_now: u8 = 0
+    pub lsp_req_queue: Vec<str> = []
+    pub lsp_rename_via_lsp: bool = false
+    pub lsp_rename_new: str = ""
+    pub lsp_execute_payload: str = ""
+    pub lsp_resolve_payload: str = ""
+    pub lsp_comp_triggers: str = ""
+    pub applied_terminal_shell: str = ""
+    pub lsp_popup_open: bool = false
+    pub lsp_popup_title: str = ""
+    pub lsp_popup_status: str = ""
+    pub lsp_popup_rows: Vec<LspRow> = []
+    pub lsp_popup_sel: u64 = 0
+    pub lsp_popup_scroll: u64 = 0
     pub hover_open: bool = false
     pub hover_text: str = ""
     pub lsp_status: str = ""
@@ -137,7 +167,14 @@ pub struct App {
 }
 
 pub fn App.new(root: str) -> App {
-    App { sidebar: Sidebar.new(root), themes: builtin_themes(), palette: pal(), keybinds: default_keybinds() }
+    App {
+        sidebar: Sidebar.new(root),
+        themes: builtin_themes(),
+        palette: pal(),
+        keybinds: default_keybinds(),
+        settings_path: std.path.join(std.path.join(root, ".gruv"), "settings.json"),
+        prism_langs_path: std.path.join(std.path.join(root, ".prism"), "languages.json"),
+    }
 }
 
 pub fn App.refit_code_view(mut a: App) {
@@ -260,6 +297,11 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
         }
     }
     let b = Buffer.new(abs, text)
+    let lid = a.effective_lang_id(abs)
+    let lcfg = a.lex_cfg_for_lang(abs, lid)
+    let syn_hint = a.syntax_hint_for_lang(lid)
+    let ind = a.indent_for_lang(lid)
+    b.apply_language(abs, lid, lcfg, syn_hint, ind)
     match file_stamp_at(abs) {
         .Some(st) => b.disk_stamp = st,
         .None => (),
@@ -323,6 +365,7 @@ pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
             }
             a.buffers[i].conflict_stamp = FileStamp {}
             if a.sidebar.visible { a.sidebar.rebuild() }
+            a.lsp_save_now = true
             a.status = "saved ${nm}"
             true
         },
@@ -764,7 +807,11 @@ priv fn commit_side_prompt(mut a: App) needs { std.sys.Fs } {
         for i in 0..a.buffers.len() {
             let bp = a.buffers[i].path.clone()
             if bp == old {
-                a.buffers[i].refresh_language(newp)
+                let lid = a.effective_lang_id(newp)
+                let lcfg = a.lex_cfg_for_lang(newp, lid)
+                let syn_hint = a.syntax_hint_for_lang(lid)
+                let ind = a.indent_for_lang(lid)
+                a.buffers[i].apply_language(newp, lid, lcfg, syn_hint, ind)
             } else if bp.starts_with(prefix) {
                 a.buffers[i].path = "${newp}/${bp[prefix.len()..bp.len()]}"
             }
@@ -822,6 +869,13 @@ pub fn App.handle_paste_text(mut a: App, raw_text: str) needs { std.sys.Fs } {
         return
     }
     if a.kb_open { return }
+    if a.lsp_popup_open { return }
+    if a.settings_open {
+        if a.settings_prompt {
+            a.settings_prompt_text.push(raw_text.replace("\n", "").replace("\r", ""))
+        }
+        return
+    }
     a.close_completion()
     if a.lens_open {
         a.lens_query.push(raw_text.replace("\n", "").replace("\r", ""))
@@ -882,6 +936,12 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
     if a.kb_open {
         return handle_keybind_overlay_key(mut a, code, mods)
     }
+    if a.settings_open {
+        return a.handle_settings_overlay_key(code, mods)
+    }
+    if a.lsp_popup_open {
+        return a.handle_lsp_popup_key(code, mods)
+    }
     if a.side_prompt_mode != 0 {
         if keybind_matches(a, "cmd_palette", code, mods) {
             return false
@@ -908,6 +968,14 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
     if keybind_matches(a, "terminal_shrink", code, mods) {
         let _ = a.adjust_terminal_height(-2i64)
         a.save_session()
+        return false
+    }
+    if keybind_matches(a, "show_settings", code, mods) {
+        a.open_settings_overlay()
+        return false
+    }
+    if keybind_matches(a, "reload_settings", code, mods) {
+        a.reload_settings()
         return false
     }
     if keybind_matches(a, "show_keybinds", code, mods) {
@@ -1115,6 +1183,7 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
             a.rename_open = true
             a.rename_old = id.clone()
             a.rename_buf = id
+            a.lsp_rename_via_lsp = false
             a.status = ""
             a.thumb_active = false
         } else {
@@ -1262,7 +1331,11 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         return false
     }
     if code == terminal.KEY_BACKSPACE {
-        autoclose_backspace(mut a.buffers[i])
+        if a.settings.auto_close {
+            autoclose_backspace(mut a.buffers[i])
+        } else {
+            a.buffers[i].backspace()
+        }
         a.status = ""
         a.ensure_active_visible()
         return false
@@ -1291,7 +1364,12 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         return false
     }
     if code == terminal.KEY_ENTER || code == 13 {
-        autoclose_newline(mut a.buffers[i])
+        if a.settings.auto_close {
+            autoclose_newline(mut a.buffers[i])
+        } else {
+            a.buffers[i].insert_text("\n")
+        }
+        a.lsp_on_type_now = '\n'
         a.status = ""
         a.ensure_active_visible()
         return false
@@ -1300,15 +1378,22 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
     let ed_ts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
     if ed_ts != 0 {
         a.hover_open = false
-        insert_code_scalar(mut a.buffers[i], ed_ts)
+        if a.settings.auto_close {
+            insert_code_scalar(mut a.buffers[i], ed_ts)
+        } else {
+            a.buffers[i].insert_text(std.text.from_scalar(ed_ts))
+        }
         if ed_ts < 128u32 {
             let eb = ed_ts.to_u8()
             let plen = current_word_prefix(a.buffers[i]).len()
-            if (is_ident_byte(eb) && plen >= 2u64) || eb == '.' {
+            let one = std.text.from_scalar(ed_ts)
+            let trig = a.lsp_comp_triggers.contains(one)
+            if a.settings.auto_complete && ((is_ident_byte(eb) && plen >= 2u64) || eb == '.' || trig) {
                 a.comp_auto_now = true
             } else {
                 a.comp_auto_now = false
             }
+            a.lsp_on_type_now = eb
         }
         a.status = ""
         a.ensure_active_visible()
@@ -1398,6 +1483,7 @@ priv fn handle_find_key(mut a: App, code: u32, ctrl: bool, shift: bool, alt: boo
 priv fn handle_rename_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool {
     if code == terminal.KEY_ESCAPE {
         a.rename_open = false
+        a.lsp_rename_via_lsp = false
         a.status = "rename cancelled"
         return false
     }
@@ -1405,6 +1491,18 @@ priv fn handle_rename_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: b
         if a.buffers.is_empty() { a.rename_open = false; return false }
         let old = a.rename_old.clone()
         let newn = a.rename_buf.clone()
+        if a.lsp_rename_via_lsp {
+            a.rename_open = false
+            a.lsp_rename_via_lsp = false
+            if !valid_identifier(newn) {
+                a.status = "rename requires a valid identifier"
+                return false
+            }
+            a.lsp_rename_new = newn
+            a.lsp_queue_request("rename")
+            a.status = "requesting LSP rename"
+            return false
+        }
         a.rename_open = false
         let count = a.buffers[a.active].rename_identifier_in_file(old, newn)
         if count > 0 {
@@ -1595,9 +1693,21 @@ pub fn App.activate_sidebar_selection(mut a: App) needs { std.sys.Fs } {
 pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mods: u8) needs { std.sys.Fs } {
     let x = col.to_u64()
     let y = row.to_u64()
+    if a.lsp_popup_open {
+        if kind != terminal.MOUSE_RELEASE {
+            let _ = handle_lsp_popup_mouse(mut a, kind, button, x, y)
+        }
+        return
+    }
     if a.kb_open {
         if kind != terminal.MOUSE_RELEASE {
             let _ = handle_keybind_mouse(mut a, kind, button, x, y)
+        }
+        return
+    }
+    if a.settings_open {
+        if kind != terminal.MOUSE_RELEASE {
+            let _ = handle_settings_mouse(mut a, kind, button, x, y)
         }
         return
     }
