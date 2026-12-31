@@ -626,6 +626,7 @@ pub fn run_discord(root: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.
     add_line(mut text, "   details: <project> · <language>")
     add_line(mut text, "   state:   Coding by hand")
     add_line(mut text, "   image:   ${logo_key} (label: Gruv)")
+    add_line(mut text, "   timer:   elapsed since Gruv started (stays stable across file and language changes)")
     add_line(mut text, "")
     add_line(mut text, "Notes:")
     add_line(mut text, "  - Discord cannot publish Rich Presence until an Application ID is configured.")

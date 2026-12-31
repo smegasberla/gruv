@@ -7,7 +7,8 @@ namespace gruv
 /// Windows. Activity updates are framed as a little-endian 32-bit opcode + 32-bit payload
 /// length + UTF-8 JSON payload. This module keeps the connection non-blocking on both
 /// transports, reconnects on a short backoff when Discord is not running, and updates the
-/// activity whenever the project, language, or logo asset changes.
+/// activity whenever the project, language, or logo asset changes while keeping one stable
+/// session start timestamp so Discord's elapsed timer never resets on updates or reconnects.
 pub const DISCORD_DEFAULT_LOGO: str = "gruv_logo"
 pub const DISCORD_EDITOR_NAME: str = "Gruv"
 pub const DISCORD_CODING_HAND: str = "Coding by hand"
@@ -120,6 +121,7 @@ pub struct DiscordClient {
     priv win_write_pending: bool = false
     ready: bool = false
     client_id: str = ""
+    session_start_ms: u64 = 0u64
     last_details: str = ""
     last_state: str = ""
     last_logo: str = ""
@@ -259,10 +261,11 @@ pub fn discord_handshake_payload(client_id: str) -> str {
     "{\"v\":1,\"client_id\":${json_quote(client_id)}}"
 }
 
-/// Opcode 1 SET_ACTIVITY payload showing project/language, hand-coded state, editor name, and logo.
-pub fn discord_set_activity_payload(pid: u64, details: str, logo: str, nonce: str) -> str {
+/// Opcode 1 SET_ACTIVITY payload showing project/language, hand-coded state, the fixed
+/// session-start timestamp, editor name, and logo.
+pub fn discord_set_activity_payload(pid: u64, details: str, logo: str, start_ms: u64, nonce: str) -> str {
     let state = discord_activity_state()
-    let activity = "{\"details\":${json_quote(details)},\"state\":${json_quote(state)},\"assets\":{\"large_image\":${json_quote(logo)},\"large_text\":${json_quote(DISCORD_EDITOR_NAME)}},\"instance\":true}"
+    let activity = "{\"details\":${json_quote(details)},\"state\":${json_quote(state)},\"timestamps\":{\"start\":${start_ms}},\"assets\":{\"large_image\":${json_quote(logo)},\"large_text\":${json_quote(DISCORD_EDITOR_NAME)}},\"instance\":true}"
     "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":${pid},\"activity\":${activity}},\"nonce\":${json_quote(nonce)}}"
 }
 
@@ -866,8 +869,13 @@ priv fn discord_clear_and_close(mut d: DiscordClient, now_ms: u64) needs { std.o
 /// Non-blocking status sync called from the editor loop. Connects or reconnects when
 /// enabled and configured, completes the handshake, sends activity changes immediately,
 /// answers pings with pongs, and clears/closes when disabled or invalidated.
-pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std.os.Libc, DiscordWinSys, std.sys.Env } {
+pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std.os.Libc, DiscordWinSys, std.sys.Env, std.sys.Clock } {
     let now_ms = now_ns / 1_000_000u64
+    if d.session_start_ms == 0u64 {
+        let wall_ns = std.time.wall_ns()
+        let wall_ms = if wall_ns > 0i64 { (wall_ns / 1_000_000i64).to_u64() } else { 0u64 }
+        d.session_start_ms = std.num.max<u64>(1u64, wall_ms)
+    }
     let client_id = discord_effective_client_id(a)
     let enabled = a.settings.discord_enabled && discord_valid_client_id(client_id)
     if !enabled {
@@ -918,7 +926,7 @@ pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std
         if details != d.last_details || state != d.last_state || logo != d.last_logo {
             d.nonce_seq += 1u64
             let nonce = "${d.nonce_seq}"
-            let payload = discord_set_activity_payload(std.os.current_pid().to_u64(), details, logo, nonce)
+            let payload = discord_set_activity_payload(std.os.current_pid().to_u64(), details, logo, d.session_start_ms, nonce)
             discord_enqueue_frame(mut d, 1u32, payload)
             d.last_details = details
             d.last_state = state

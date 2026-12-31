@@ -97,11 +97,12 @@ test "discord activity describes project, language, editor, hand-coded state, an
         let handshake = discord_handshake_payload("12345")
         assert handshake.contains("\"v\":1")
         assert handshake.contains("\"client_id\":\"12345\"")
-        let set_activity = discord_set_activity_payload(4242u64, "gruv · Blood", "gruv_logo", "7")
+        let set_activity = discord_set_activity_payload(4242u64, "gruv · Blood", "gruv_logo", 1_700_000_000_000u64, "7")
         assert set_activity.contains("\"cmd\":\"SET_ACTIVITY\"")
         assert set_activity.contains("\"pid\":4242")
         assert set_activity.contains("\"details\":\"gruv · Blood\"")
         assert set_activity.contains("\"state\":\"Coding by hand\"")
+        assert set_activity.contains("\"timestamps\":{\"start\":1700000000000}")
         assert set_activity.contains("\"large_image\":\"gruv_logo\"")
         assert set_activity.contains("\"large_text\":\"Gruv\"")
         assert set_activity.contains("\"nonce\":\"7\"")
@@ -183,6 +184,7 @@ test "gruv discord prints onboarding guide, status, and installs the logo" {
         assert out.contains("gruv_logo")
         assert out.contains("F7")
         assert out.contains("Coding by hand")
+        assert out.contains("elapsed since Gruv started")
         assert out.contains("Playing gruv")
         let exists = std.sys.Fs.exists(logo_path) catch { std.sys.IoError { .. } => false }
         assert exists
@@ -206,7 +208,7 @@ test "gruv discord prints onboarding guide, status, and installs the logo" {
 
 test "discord IPC connects, handshakes, updates activity, answers pings, clears, and shuts down" {
     if std.os.target_os() >= 2 { return }
-    provide { std.sys.SystemFs, std.sys.Env.Test, DiscordWinSys, std.os.Libc } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Test, DiscordWinSys, std.os.Libc } {
         let td = std.r#test.TempDir.with_prefix("gruv-discord")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let sock = std.path.join(td.path(), "discord-ipc-0")
@@ -214,6 +216,7 @@ test "discord IPC connects, handshakes, updates activity, answers pings, clears,
         defer std.os.close_quiet(move listener)
         std.sys.Env.Test.set("GRUV_DISCORD_IPC_PATH", sock)
         std.sys.Env.Test.unset("GRUV_DISCORD_CLIENT_ID")
+        std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
 
         let app = App.new("/tmp/gruv")
         app.settings.discord_enabled = true
@@ -232,7 +235,7 @@ test "discord IPC connects, handshakes, updates activity, answers pings, clears,
         assert handshake.1.contains("\"v\":1")
         assert handshake.1.contains("\"client_id\":\"123456789012345678\"")
 
-        // READY lets the client publish the activity card.
+        // READY lets the client publish the activity card with the session timer start.
         let ready = discord_test_frame(1u32, "{\"evt\":\"READY\"}")
         std.os.send_all(server, ready.view_of())?
         client.tick(app, 1_000_000u64)
@@ -241,6 +244,7 @@ test "discord IPC connects, handshakes, updates activity, answers pings, clears,
         assert activity.1.contains("\"cmd\":\"SET_ACTIVITY\"")
         assert activity.1.contains("\"details\":\"gruv · Blood\"")
         assert activity.1.contains("\"state\":\"Coding by hand\"")
+        assert activity.1.contains("\"timestamps\":{\"start\":1700000000000}")
         assert activity.1.contains("\"large_image\":\"gruv_logo\"")
         assert activity.1.contains("\"large_text\":\"Gruv\"")
 
@@ -252,13 +256,15 @@ test "discord IPC connects, handshakes, updates activity, answers pings, clears,
         assert pong.0 == 4u32
         assert pong.1 == "hello"
 
-        // Switching the active buffer updates the language part of details.
+        // Switching files/language updates details but keeps the same timer start.
+        std.sys.Clock.Test.advance(std.time.millis(90_000i64))
         app.buffers.push(Buffer.new("/tmp/gruv/snake.py", "print(1)\n"))
         app.active = 1u64
         client.tick(app, 3_000_000u64)
         let activity2 = discord_test_read_frame(server)?
         assert activity2.0 == 1u32
         assert activity2.1.contains("\"details\":\"gruv · Python\"")
+        assert activity2.1.contains("\"timestamps\":{\"start\":1700000000000}")
 
         // Disabling sends activity: null and closes the IPC socket.
         app.settings.discord_enabled = false
@@ -269,7 +275,8 @@ test "discord IPC connects, handshakes, updates activity, answers pings, clears,
         let close_buf: [u8; 8] = [0; 8]
         assert std.os.recv(server, mut close_buf)? == 0u64
 
-        // Re-enabling reconnects; shutdown clears and closes gracefully.
+        // Re-enabling reconnects and republishes with the same timer start; shutdown clears.
+        std.sys.Clock.Test.advance(std.time.millis(30_000i64))
         app.settings.discord_enabled = true
         client.tick(app, 5_000_000u64)
         let server2: std.os.Fd = std.os.unix_accept(listener)?
@@ -281,6 +288,7 @@ test "discord IPC connects, handshakes, updates activity, answers pings, clears,
         let activity3 = discord_test_read_frame(server2)?
         assert activity3.0 == 1u32
         assert activity3.1.contains("\"details\":\"gruv · Python\"")
+        assert activity3.1.contains("\"timestamps\":{\"start\":1700000000000}")
         client.shutdown()
         let bye = discord_test_read_frame(server2)?
         assert bye.0 == 1u32
