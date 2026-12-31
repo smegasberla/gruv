@@ -305,7 +305,7 @@ pub fn App.accept_completion(mut a: App) -> bool needs { std.sys.Fs } {
     a.buffers[i].caret = end
     let ok = a.buffers[i].replace_selection(ins)
     a.close_completion()
-    a.hover_open = false
+    a.clear_hover()
     if ok && !extra.is_empty() {
         let keep = a.buffers[i].caret
         let _ = apply_text_edits_raw(mut a, path, extra, extra_enc)
@@ -316,7 +316,7 @@ pub fn App.accept_completion(mut a: App) -> bool needs { std.sys.Fs } {
 }
 
 pub fn App.trigger_completion(mut a: App, manual: bool) {
-    a.hover_open = false
+    a.clear_hover()
     if manual {
         a.comp_explicit_now = true
         a.comp_manual = true
@@ -325,7 +325,151 @@ pub fn App.trigger_completion(mut a: App, manual: bool) {
     }
 }
 
+priv const HOVER_DWELL_NS: u64 = 320_000_000u64
+
+priv fn hover_max_content_rows(a: App) -> u64 {
+    if a.rows > 8u64 { return std.num.min<u64>(14u64, a.rows - 6u64) }
+    if a.rows > 4u64 { return a.rows - 4u64 }
+    1u64
+}
+
+pub fn hover_visible_rows(a: App) -> u64 {
+    if a.hover_text.is_empty() { return 0u64 }
+    let lines = a.hover_text.lines()
+    if lines.is_empty() { return 0u64 }
+    std.num.min<u64>(lines.len(), hover_max_content_rows(a))
+}
+
+pub fn hover_box_geom(a: App) -> (u64, u64, u64, u64) {
+    if a.hover_text.is_empty() || a.buffers.is_empty() || a.active >= a.buffers.len() { return (0u64, 0u64, 0u64, 0u64) }
+    if a.cols < 12u64 || a.rows < 6u64 { return (0u64, 0u64, 0u64, 0u64) }
+    let lines = a.hover_text.lines()
+    if lines.is_empty() { return (0u64, 0u64, 0u64, 0u64) }
+    let visible = std.num.min<u64>(lines.len(), hover_max_content_rows(a))
+    let bh = visible + 2u64
+    let mw: u64 = 24u64
+    for line in lines {
+        let w = std.text.str_width(line) + 4u64
+        if w > mw { mw = w }
+    }
+    let avail = if a.cols > 4u64 { a.cols - 4u64 } else { a.cols }
+    let cap = std.num.min<u64>(100u64, avail)
+    let bw = std.num.min<u64>(mw, cap)
+    if bw < 12u64 || bh < 3u64 { return (0u64, 0u64, 0u64, 0u64) }
+    let ax: u64 = 0u64
+    let ay: u64 = 0u64
+    if a.hover_anchor_screen {
+        ax = a.hover_anchor_x
+        ay = a.hover_anchor_y
+    } else {
+        let b = a.buffers[a.active]
+        let li = b.line_of(b.caret)
+        ay = 2u64 + if li >= b.scroll_y { li - b.scroll_y } else { 0u64 }
+        let vx = b.caret_view_x()
+        let sx = code_origin_x(a) + if vx >= b.scroll_x { vx - b.scroll_x } else { 0u64 }
+        ax = std.num.max<u64>(code_origin_x(a), sx)
+    }
+    let max_bx = if a.cols > bw + 1u64 { a.cols - bw - 1u64 } else { 0u64 }
+    let bx = std.num.min<u64>(ax, max_bx)
+    let by = if ay > bh + 1u64 {
+        ay - bh
+    } else if ay + 1u64 + bh < a.rows - 1u64 {
+        ay + 1u64
+    } else if a.rows > bh + 2u64 {
+        a.rows - bh - 2u64
+    } else {
+        2u64
+    }
+    (bx, by, bw, bh)
+}
+
+pub fn hover_panel_contains(a: App, x: u64, y: u64) -> bool {
+    if !a.hover_open || a.hover_text.is_empty() { return false }
+    let g = hover_box_geom(a)
+    if g.2 == 0u64 || g.3 == 0u64 { return false }
+    x >= g.0 && x < g.0 + g.2 && y >= g.1 && y < g.1 + g.3
+}
+
+pub fn App.scroll_hover(mut a: App, delta: i64) {
+    if !a.hover_open || a.hover_text.is_empty() { return }
+    let total = a.hover_text.lines().len()
+    let vis = hover_visible_rows(a)
+    let max_scroll = if total > vis { total - vis } else { 0u64 }
+    let next = a.hover_scroll.to_i64() + delta
+    a.hover_scroll = if next < 0i64 { 0u64 } else if next > max_scroll.to_i64() { max_scroll } else { next.to_u64() }
+}
+
+pub fn App.clear_hover(mut a: App) {
+    a.hover_open = false
+    a.hover_text = ""
+    a.hover_scroll = 0u64
+    a.hover_anchor_screen = false
+    a.hover_anchor_x = 0u64
+    a.hover_anchor_y = 0u64
+    a.hover_target_active = false
+    a.hover_target_path = ""
+    a.hover_target_pos = 0u64
+    a.hover_pending_since = 0u64
+}
+
+pub fn App.advance_hover_due(mut a: App) {
+    if a.hover_pending_since == 0u64 { return }
+    let now = std.perf.now_ns()
+    if now >= a.hover_pending_since && now - a.hover_pending_since < HOVER_DWELL_NS { return }
+    a.hover_pending_since = 0u64
+    if !a.hover_target_active || a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    if a.buffers[a.active].path != a.hover_target_path { return }
+    a.lsp_hover_now = true
+}
+
+pub fn App.note_hover_move(mut a: App, x: u64, y: u64) -> bool {
+    if !a.settings.lsp_enabled || a.buffers.is_empty() || a.active >= a.buffers.len() { return false }
+    let vh = std.num.max<u64>(1u64, code_view_h(a))
+    if x < code_origin_x(a) || x >= a.cols || y < 2u64 || y >= 2u64 + vh { return false }
+    let b = a.buffers[a.active]
+    let li = b.scroll_y + (y - 2u64)
+    if li >= b.line_count() { return false }
+    let vx = x - code_origin_x(a) + b.scroll_x
+    let pos = b.byte_at_view_x(li, vx)
+    let text = b.doc.to_str()
+    if text.is_empty() { return false }
+    let tb: [u8] = text
+    let n = text.len()
+    let p = std.num.min<u64>(pos, n - 1u64)
+    if !is_ident_byte(tb[p]) { return false }
+    let (ws, we) = word_span_at(text, p)
+    if we <= ws { return false }
+    let path = b.path.clone()
+    if a.hover_target_active && a.hover_anchor_screen && a.hover_target_path == path && a.hover_target_pos == ws {
+        return true
+    }
+    a.hover_open = false
+    a.hover_text = ""
+    a.hover_scroll = 0u64
+    a.hover_target_active = true
+    a.hover_target_path = path
+    a.hover_target_pos = ws
+    a.hover_anchor_screen = true
+    a.hover_anchor_x = x
+    a.hover_anchor_y = y
+    a.hover_pending_since = std.perf.now_ns()
+    if a.hover_pending_since == 0u64 { a.hover_pending_since = 1u64 }
+    true
+}
+
 pub fn App.request_hover(mut a: App) {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return }
+    let b = a.buffers[a.active]
+    a.hover_target_active = true
+    a.hover_target_path = b.path.clone()
+    a.hover_target_pos = b.caret
+    a.hover_anchor_screen = false
+    a.hover_anchor_x = 0u64
+    a.hover_anchor_y = 0u64
+    a.hover_pending_since = 0u64
+    a.hover_open = false
+    a.hover_text = ""
+    a.hover_scroll = 0u64
     a.lsp_hover_now = true
 }
 
@@ -384,7 +528,7 @@ pub fn App.open_lsp_popup(mut a: App, title: str, rows: Vec<LspRow>) {
     a.lsp_popup_sel = 0
     a.lsp_popup_scroll = 0
     a.lsp_popup_status = ""
-    a.hover_open = false
+    a.clear_hover()
     a.comp_open = false
 }
 

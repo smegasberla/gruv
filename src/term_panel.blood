@@ -382,7 +382,7 @@ pub fn App.term_session_exited(mut a: App, label: str) {
 
 priv fn term_close_overlays(mut a: App) {
     a.close_completion()
-    a.hover_open = false
+    a.clear_hover()
     a.lens_open = false
     a.find_open = false
     a.rename_open = false

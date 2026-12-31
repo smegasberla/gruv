@@ -81,7 +81,6 @@ pub fn default_keybinds() -> Vec<KeybindEntry> {
     out.push(mk_keybind(KeybindSeed { id: "edit.find", action: "find", title: "Edit: Find and Replace", group: "Edit", chord: "ctrl+f" }))
     out.push(mk_keybind(KeybindSeed { id: "edit.find_next", action: "find_next", title: "Edit: Find Next Match", group: "Edit", chord: "f3" }))
     out.push(mk_keybind(KeybindSeed { id: "edit.completion", action: "completion", title: "Code: IntelliSense Completion", group: "LSP", chord: "ctrl+space" }))
-    out.push(mk_keybind(KeybindSeed { id: "edit.hover", action: "hover", title: "Code: Show Hover Documentation", group: "LSP", chord: "ctrl+k" }))
     out.push(mk_keybind(KeybindSeed { id: "lsp.definition", action: "definition", title: "Code: Go to Definition", group: "LSP", chord: "f12" }))
     out.push(mk_keybind(KeybindSeed { id: "edit.undo", action: "undo", title: "Edit: Undo", group: "Edit", chord: "ctrl+z" }))
     out.push(mk_keybind(KeybindSeed { id: "edit.redo", action: "redo", title: "Edit: Redo", group: "Edit", chord: "ctrl+y" }))
@@ -420,7 +419,7 @@ pub fn App.open_keybind_overlay(mut a: App, edit_mode: bool) needs { std.sys.Fs 
     a.find_open = false
     a.rename_open = false
     a.side_prompt_mode = 0
-    a.hover_open = false
+    a.clear_hover()
     a.kb_open = true
     a.kb_edit = edit_mode
     a.kb_sel = 0u64

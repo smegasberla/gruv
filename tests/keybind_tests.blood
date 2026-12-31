@@ -296,6 +296,21 @@ test "command palette runs terminal and keybind commands" {
     }
 }
 
+test "hover docs have no Ctrl+K default or legacy keybind override" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let app = App.new("/tmp")
+        assert keybind_index_by_id(app, "edit.hover") < 0
+        assert keybind_primary_hint(app, "hover") == ""
+        let legacy: Vec<KeybindOverride> = []
+        legacy.push(KeybindOverride { id: "edit.hover", chord: "ctrl+k" })
+        app.settings.keybinds = move legacy
+        app.apply_keybind_overrides()
+        assert keybind_primary_hint(app, "hover") == ""
+        let _ = app.handle_key('k', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert !app.lsp_hover_now && !app.hover_open
+    }
+}
+
 test "keybind overlay mouse navigation scrolls, selects, and closes" {
     provide { std.sys.SystemFs } {
         let app = App.new("/tmp")

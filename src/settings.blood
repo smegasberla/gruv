@@ -343,7 +343,7 @@ pub fn App.open_settings_overlay(mut a: App) {
     a.find_open = false
     a.rename_open = false
     a.side_prompt_mode = 0
-    a.hover_open = false
+    a.clear_hover()
     a.settings_open = true
     a.settings_sel = 0
     a.settings_scroll = 0

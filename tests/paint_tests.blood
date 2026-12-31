@@ -99,6 +99,74 @@ test "selection paints selection_bg and sidebar focus renders filter line" {
     assert grid_row(g2, 1).contains("/foo")
 }
 
+test "hover docs panel is larger and scrolls with keys and wheel" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let app = App.new(".")
+        new_scratch_paint(mut app)
+        app.buffers[0].insert_text("int add_value(int x) { return x; }\n")
+        app.cols = 140
+        app.rows = 40
+        let pad = "0123456789012345678901234567890123456789012345678901234567890123456789"
+        let text = ""
+        for i in 0..24 {
+            if i > 0 { text.push("\n") }
+            text.push("documentation line ${i + 1} ${pad}")
+        }
+        app.hover_text = text.clone()
+        app.hover_open = true
+        app.hover_anchor_screen = true
+        app.hover_anchor_x = 60
+        app.hover_anchor_y = 8
+        app.hover_scroll = 0
+        app.prepare_frame()
+
+        let geom = hover_box_geom(app)
+        assert geom.2 > 74u64 && geom.2 <= 100u64
+        assert geom.3 == 16u64
+        assert hover_visible_rows(app) == 14u64
+
+        let g = terminal.new_grid(140, 40)
+        paint(mut g, app)
+        assert grid_contains(g, "docs 1–14 / 24")
+        assert grid_contains(g, "documentation line 1 ")
+        assert !grid_contains(g, "documentation line 15 ")
+
+        let _ = app.handle_key(terminal.KEY_DOWN, 0, terminal.KEY_PRESS)
+        assert app.hover_scroll == 1u64
+        let _ = app.handle_key(terminal.KEY_PAGE_DOWN, 0, terminal.KEY_PRESS)
+        assert app.hover_scroll == 10u64
+        app.prepare_frame()
+        let g2 = terminal.new_grid(140, 40)
+        paint(mut g2, app)
+        assert grid_contains(g2, "docs 11–24 / 24")
+        assert grid_contains(g2, "documentation line 24 ")
+        assert !grid_contains(g2, "documentation line 10 ")
+
+        // Wheel over the doc panel scrolls it, and clicking inside keeps it open.
+        let _ = app.handle_mouse(terminal.MOUSE_SCROLL_UP, 0, (geom.0 + 2u64).to_u32(), (geom.1 + 1u64).to_u32(), 0)
+        assert app.hover_scroll == 8u64
+        let _ = app.handle_mouse(terminal.MOUSE_PRESS, 0, (geom.0 + 2u64).to_u32(), (geom.1 + 1u64).to_u32(), 0)
+        assert app.hover_open
+        assert geom.0 > 0u64
+        let _ = app.handle_mouse(terminal.MOUSE_PRESS, 0, (geom.0 - 1u64).to_u32(), (geom.1 + 1u64).to_u32(), 0)
+        assert !app.hover_open
+
+        // Reopened docs dismiss on Esc; Home/End jump within the panel.
+        app.hover_text = text
+        app.hover_open = true
+        app.hover_scroll = 0
+        app.hover_anchor_screen = true
+        app.hover_anchor_x = 60
+        app.hover_anchor_y = 8
+        let _ = app.handle_key(terminal.KEY_END, 0, terminal.KEY_PRESS)
+        assert app.hover_scroll == 10u64
+        let _ = app.handle_key(terminal.KEY_HOME, 0, terminal.KEY_PRESS)
+        assert app.hover_scroll == 0u64
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+        assert !app.hover_open
+    }
+}
+
 test "find bar, match highlight, lens overlay, and thumb ghost corners paint" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
     let app = App.new(".")

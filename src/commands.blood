@@ -14,7 +14,7 @@ priv fn mk_cmd(id: u64, title: str, group: str, hint: str) -> CmdDef {
 pub fn command_catalog() -> Vec<CmdDef> {
     let out: Vec<CmdDef> = []
     out.push(mk_cmd(14, "Code: IntelliSense Completion", "LSP", "ctrl+space"))
-    out.push(mk_cmd(15, "Code: Show Hover Documentation", "LSP", "ctrl+k"))
+    out.push(mk_cmd(15, "Code: Show Hover Documentation", "LSP", "hover docs"))
     out.push(mk_cmd(16, "Code: Go to Definition", "LSP", "f12"))
     out.push(mk_cmd(25, "Terminal: Toggle Panel", "Terminal", "ctrl+t / ctrl+backtick"))
     out.push(mk_cmd(26, "Terminal: Restart Shell", "Terminal", "ctrl+shift+backtick"))
@@ -87,7 +87,7 @@ pub fn App.open_command_palette(mut a: App) {
     a.cmd_sel = 0
     a.cmd_scroll = 0
     a.close_completion()
-    a.hover_open = false
+    a.clear_hover()
     a.lens_open = false
     a.find_open = false
     a.rename_open = false

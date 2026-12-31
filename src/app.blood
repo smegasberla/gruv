@@ -149,6 +149,14 @@ pub struct App {
     pub lsp_popup_scroll: u64 = 0
     pub hover_open: bool = false
     pub hover_text: str = ""
+    pub hover_scroll: u64 = 0
+    pub hover_anchor_screen: bool = false
+    pub hover_anchor_x: u64 = 0
+    pub hover_anchor_y: u64 = 0
+    pub hover_target_active: bool = false
+    pub hover_target_path: str = ""
+    pub hover_target_pos: u64 = 0
+    pub hover_pending_since: u64 = 0
     pub lsp_status: str = ""
     pub diagnostics: Map<str, Vec<DiagEntry>> = Map.new()
     pub term_open: bool = false
@@ -421,7 +429,7 @@ pub fn App.poll_external_changes(mut a: App) -> bool needs { std.sys.Fs } {
                 } else {
                     a.buffers[i].reload_text(external, st)
                     if i == a.active {
-                        a.hover_open = false
+                        a.clear_hover()
                         a.close_completion()
                         a.ensure_active_visible()
                     }
@@ -1103,13 +1111,44 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         a.request_definition()
         return false
     }
-    if keybind_matches(a, "hover", code, mods) {
-        a.request_hover()
-        return false
-    }
 
     if a.buffers.is_empty() { return false }
     let i = a.active
+
+    if a.hover_open {
+        if code == terminal.KEY_ESCAPE {
+            a.clear_hover()
+            return false
+        }
+        if !ctrl && !alt && !shift {
+            if code == terminal.KEY_UP {
+                a.scroll_hover(-1)
+                return false
+            }
+            if code == terminal.KEY_DOWN {
+                a.scroll_hover(1)
+                return false
+            }
+            if code == terminal.KEY_PAGE_UP {
+                let page = std.num.max<u64>(1, hover_visible_rows(a) - 1)
+                a.scroll_hover(-page.to_i64())
+                return false
+            }
+            if code == terminal.KEY_PAGE_DOWN {
+                let page = std.num.max<u64>(1, hover_visible_rows(a) - 1)
+                a.scroll_hover(page.to_i64())
+                return false
+            }
+            if code == terminal.KEY_HOME {
+                a.scroll_hover(-a.hover_text.lines().len().to_i64())
+                return false
+            }
+            if code == terminal.KEY_END {
+                a.scroll_hover(a.hover_text.lines().len().to_i64())
+                return false
+            }
+        }
+    }
 
     if keybind_matches(a, "next_diagnostic", code, mods) {
         a.jump_next_diagnostic()
@@ -1218,7 +1257,7 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
 
     if code == terminal.KEY_ESCAPE {
         if a.hover_open {
-            a.hover_open = false
+            a.clear_hover()
             return false
         }
         if a.buffers[i].has_selection() {
@@ -1393,7 +1432,7 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
 
     let ed_ts = event_text_scalar(code, ctrl, alt, shift, extra, a.kitty_keys)
     if ed_ts != 0 {
-        a.hover_open = false
+        a.clear_hover()
         if a.settings.auto_close {
             insert_code_scalar(mut a.buffers[i], ed_ts)
         } else {
@@ -1750,6 +1789,44 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
             handle_terminal_mouse(mut a, kind, button, x, y, mods)
         }
         return
+    }
+    if kind == terminal.MOUSE_LEAVE {
+        a.clear_hover()
+        return
+    }
+    if a.hover_open && hover_panel_contains(a, x, y) {
+        if kind == terminal.MOUSE_SCROLL_UP {
+            a.scroll_hover(-2)
+            return
+        }
+        if kind == terminal.MOUSE_SCROLL_DOWN {
+            a.scroll_hover(2)
+            return
+        }
+        if kind == terminal.MOUSE_PRESS || kind == terminal.MOUSE_MOVE {
+            return
+        }
+    }
+    if kind == terminal.MOUSE_PRESS {
+        a.clear_hover()
+    }
+    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+        a.clear_hover()
+    }
+    if kind == terminal.MOUSE_MOVE {
+        if a.cmd_open || a.kb_open || a.settings_open || a.lsp_popup_open || a.comp_open || a.side_prompt_mode != 0 || a.rename_open || a.find_open || a.lens_open {
+            a.clear_hover()
+            return
+        }
+        let in_term = a.term_open && terminal_panel_h(a) > 0u64 && x >= ex && y >= 2 + code_view_h(a) && y < 2 + code_view_h(a) + terminal_panel_h(a)
+        if in_term {
+            a.clear_hover()
+        } else if a.note_hover_move(x, y) {
+            return
+        } else {
+            a.clear_hover()
+            return
+        }
     }
     if a.side_prompt_mode != 0 {
         if kind == terminal.MOUSE_PRESS {

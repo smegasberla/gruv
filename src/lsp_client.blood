@@ -75,10 +75,11 @@ pub linear struct LspClient {
     comp_after_init: bool = false
     comp_resolve_label: str = ""
     hover_path: str = ""
+    hover_pos: u64 = 0
 }
 
 pub fn LspClient.new() -> LspClient {
-    LspClient { metas: [], children: [], dead_keys: Map.new(), comp_path: "", comp_wait_manual: false, comp_after_init: false, hover_path: "" }
+    LspClient { metas: [], children: [], dead_keys: Map.new(), comp_path: "", comp_wait_manual: false, comp_after_init: false, hover_path: "", hover_pos: 0 }
 }
 
 priv fn lsp_stop_all_children(mut l: LspClient) needs { std.sys.Process } {
@@ -1842,19 +1843,21 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
 
     if l.metas[idx].pending_hover == id && id != 0 {
         l.metas[idx].pending_hover = 0
+        let current = a.hover_target_active && !a.buffers.is_empty() && a.active < a.buffers.len() && a.buffers[a.active].path == l.hover_path && a.hover_target_pos == l.hover_pos
         let ro = c.get_field("result")?
         if ro is .Some(res) {
             if res.kind()? != std.json.Kind.Null {
                 let contents = res.field("contents")?
                 let txt = hover_text_from(contents)?
-                if !txt.is_empty() && a.active < a.buffers.len() && a.buffers[a.active].path == l.hover_path {
+                if !txt.is_empty() && current {
                     a.hover_text = txt
                     a.hover_open = true
+                    a.hover_scroll = 0u64
                     return true
                 }
             }
         }
-        if a.hover_text.is_empty() { a.status = "no hover information at cursor" }
+        if current && !a.hover_anchor_screen { a.status = "no hover information at cursor" }
         return false
     }
 
@@ -2289,6 +2292,8 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
         return changed
     }
 
+    a.advance_hover_due()
+
     if a.lsp_restart_req {
         a.lsp_restart_req = false
         for bi in 0..a.buffers.len() {
@@ -2461,7 +2466,7 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
     a.comp_explicit_now = false
     a.comp_auto_now = false
     if comp_man || comp_aut {
-        a.hover_open = false
+        a.clear_hover()
         if !a.comp_open {
             a.show_local_completions(comp_man)
         }
@@ -2483,12 +2488,20 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
             let b = a.buffers[a.active]
             let t = b.doc.to_str()
             let enc = l.metas[su].sem_encoding.clone()
-            let (ln, ch) = offset_to_lsp_pos_enc(t, b.caret, enc)
+            let target_pos = if a.hover_target_active && a.hover_target_path == b.path { a.hover_target_pos } else { b.caret }
+            let pos = std.num.min<u64>(ui.doc.boundary(t, std.num.min<u64>(target_pos, t.len()), .Before), t.len())
+            let (ln, ch) = offset_to_lsp_pos_enc(t, pos, enc)
             let uri = json_quote(uri_for_path(b.path))
             let params = "{\"textDocument\":{\"uri\":${uri}},\"position\":{\"line\":${ln},\"character\":${ch}}}"
             let id = send_req(mut l, su, "textDocument/hover", params)
             l.metas[su].pending_hover = id
             l.hover_path = b.path.clone()
+            l.hover_pos = pos
+        } else if a.hover_anchor_screen {
+            if !spec.key.is_empty() && !spec.program.is_empty() && !sess_ready && !l.dead_keys.contains(spec.key) {
+                a.hover_pending_since = std.perf.now_ns()
+                if a.hover_pending_since == 0u64 { a.hover_pending_since = 1u64 }
+            }
         } else {
             a.status = if spec.key.is_empty() || spec.program.is_empty() { "no LSP server installed for this language" } else { "LSP server is still starting — try again shortly" }
         }

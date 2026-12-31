@@ -240,6 +240,29 @@ test "real clangd LSP handshake didOpen diagnostics completion and hover" {
         assert app.hover_open
         assert app.hover_text.contains("add_value") || app.hover_text.contains("int")
 
+        // Ctrl+K is no longer a docs shortcut; hovering the pointer opens docs instead.
+        app.clear_hover()
+        let _ = app.handle_key('k', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert !app.lsp_hover_now
+        assert !app.hover_open
+        let hv_before = app.buffers[0].caret
+        app.buffers[0].scroll_y = 0u64
+        app.buffers[0].scroll_x = 0u64
+        let mx = code_origin_x(app) + 4u64
+        let _ = app.handle_mouse(terminal.MOUSE_MOVE, 0, mx.to_u32(), 2u32, 0)
+        assert app.hover_target_active && app.hover_anchor_screen
+        assert app.hover_target_pos == 4u64
+        let tm = std.perf.now_ns()
+        while std.perf.now_ns() - tm < 6000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.hover_open { break }
+        }
+        assert app.hover_open
+        assert app.hover_anchor_screen
+        assert app.hover_text.contains("add_value") || app.hover_text.contains("int")
+        assert app.buffers[0].caret == hv_before
+
         LspClient.shutdown(move lsp)
     }
 }

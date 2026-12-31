@@ -592,7 +592,11 @@ priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
             let docs = keybind_primary_hint(a, "hover")
             let find = keybind_primary_hint(a, "find")
             let files = keybind_primary_hint(a, "sidebar_focus_toggle")
-            "${pal} palette  ${comp} complete  ${docs} docs  ${find} find  ${files} files"
+            if docs.is_empty() {
+                "${pal} palette  ${comp} complete  ${find} find  ${files} files"
+            } else {
+                "${pal} palette  ${comp} complete  ${docs} docs  ${find} find  ${files} files"
+            }
         }
         let hx = nx + std.text.str_width(pos_label) + 4
         let hw = std.text.str_width(hints)
@@ -868,34 +872,31 @@ fn paint_hover_box(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
     let p = a.palette.clone()
     if a.hover_text.is_empty() || a.buffers.is_empty() || a.active >= a.buffers.len() { return }
     let lines = a.hover_text.lines()
-    let nlines = std.num.min<u64>(lines.len(), 8)
-    if nlines == 0 { return }
-    let bw = hover_box_width(lines, nlines)
-    let bh = nlines + 2
-    let b = a.buffers[a.active]
-    let li = b.line_of(b.caret)
-    let sy = 2 + if li >= b.scroll_y { li - b.scroll_y } else { 0 }
-    let vx = b.caret_view_x()
-    let sx = code_origin_x(a) + (if vx >= b.scroll_x { vx - b.scroll_x } else { 0 })
-    let max_bx = if cols > bw + 1 { cols - bw - 1 } else { 0 }
-    let bx = std.num.min<u64>(std.num.max<u64>(code_origin_x(a), sx), max_bx)
-    let by = if sy > bh + 1 { sy - bh } else if sy + 1 + bh < rows { sy + 1 } else { 2 }
-    draw_float_box(mut g, p, bx, by, bw, bh, " lsp hover · esc ")
-    for r in 0..nlines {
-        let yy = by + 1 + r
-        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
-        let _ = terminal.put_str_clipped(mut g, bx + 2, yy, bw - 4, lines[r], sty(p.fg, p.lens_bg))
+    if lines.is_empty() { return }
+    let geom = hover_box_geom(a)
+    let bx = geom.0
+    let by = geom.1
+    let bw = std.num.min<u64>(geom.2, if cols > bx { cols - bx } else { 0u64 })
+    let bh = std.num.min<u64>(geom.3, if rows > by { rows - by } else { 0u64 })
+    if bw < 12u64 || bh < 3u64 { return }
+    let total = lines.len()
+    let content_rows = bh - 2u64
+    let start = std.num.min<u64>(a.hover_scroll, total)
+    let shown = std.num.min<u64>(content_rows, if total > start { total - start } else { 0u64 })
+    let title = if total > content_rows {
+        " docs ${start + 1u64}–${start + shown} / ${total} · scroll ↑↓ wheel · esc "
+    } else {
+        " docs · esc "
     }
-}
-
-fn hover_box_width(lines: Vec<str>, nlines: u64) -> u64 {
-    let mw: u64 = 20
-    for r in 0..nlines {
-        let lw = std.text.str_width(lines[r]) + 4
-        if lw > mw { mw = lw }
+    draw_float_box(mut g, p, bx, by, bw, bh, title)
+    for r in 0..content_rows {
+        let yy = by + 1u64 + r
+        fill_bg(mut g, bx + 1u64, yy, bw - 2u64, 1u64, p.lens_bg)
+        let idx = start + r
+        if idx < total {
+            let _ = terminal.put_str_clipped(mut g, bx + 2u64, yy, bw - 4u64, lines[idx], sty(p.fg, p.lens_bg))
+        }
     }
-    let cap = 74
-    if mw > cap { cap } else { mw }
 }
 
 priv fn paint_lsp_popup(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
