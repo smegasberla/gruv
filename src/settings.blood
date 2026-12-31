@@ -6,6 +6,9 @@ namespace gruv
 pub struct Settings {
     pub version: u64 = 1,
     pub theme: str = ""
+    pub app_font: str = ""
+    pub editor_font: str = ""
+    pub terminal_font: str = ""
     pub custom_theme_dirs: Vec<str> = []
     pub sidebar_visible: bool = true
     pub sidebar_width: u64 = 26
@@ -61,20 +64,37 @@ pub fn App.sync_editor_settings(mut a: App) {
     }
 }
 
-pub fn App.apply_settings(mut a: App) needs { std.sys.Fs } {
-    let dirs_changed = a.settings.custom_theme_dirs.len() != a.custom_theme_dirs.len()
-    if !dirs_changed {
-        for i in 0..a.settings.custom_theme_dirs.len() {
-            if a.settings.custom_theme_dirs[i] != a.custom_theme_dirs[i] { dirs_changed = true }
+priv fn vec_has_str(list: Vec<str>, needle: str) -> bool {
+    for item in list {
+        if item == needle { return true }
+    }
+    false
+}
+
+/// Recomputes the effective custom theme search path from the discovered defaults
+/// plus any extra directories configured in settings, reloading only when it changes.
+pub fn App.sync_custom_theme_dirs(mut a: App) needs { std.sys.Fs } {
+    let desired: Vec<str> = Vec.new<str>()
+    for d in a.default_theme_dirs {
+        if !d.is_empty() && !vec_has_str(desired, d) { desired.push(d.clone()) }
+    }
+    for d in a.settings.custom_theme_dirs {
+        if !d.is_empty() && !vec_has_str(desired, d) { desired.push(d.clone()) }
+    }
+    let changed = desired.len() != a.custom_theme_dirs.len()
+    if !changed {
+        for i in 0..desired.len() {
+            if desired[i] != a.custom_theme_dirs[i] { changed = true }
         }
     }
-    if dirs_changed {
-        a.custom_theme_dirs = []
-        for d in a.settings.custom_theme_dirs {
-            if !d.is_empty() { a.custom_theme_dirs.push(d.clone()) }
-        }
+    if changed {
+        a.custom_theme_dirs = move desired
         let _ = a.reload_custom_themes()
     }
+}
+
+pub fn App.apply_settings(mut a: App) needs { std.sys.Fs } {
+    a.sync_custom_theme_dirs()
     a.sidebar.visible = a.settings.sidebar_visible
     if a.settings.sidebar_width > 0u64 {
         a.sidebar.width = a.settings.sidebar_width
@@ -90,7 +110,9 @@ pub fn App.apply_settings(mut a: App) needs { std.sys.Fs } {
     a.sync_editor_settings()
     if !a.settings.theme.is_empty() {
         let tid = a.settings.theme.clone()
-        let _ = a.set_theme_palette(tid)
+        if !a.set_theme_palette(tid) {
+            a.settings.theme = a.theme_id.clone()
+        }
     }
 }
 
@@ -208,12 +230,12 @@ pub fn App.poll_settings_file(mut a: App) -> bool needs { std.sys.Fs } {
     false
 }
 
-pub fn settings_row_count() -> u64 { 15u64 }
+pub fn settings_row_count() -> u64 { 18u64 }
 
 pub fn settings_box_geom(cols: u64, rows: u64) -> (u64, u64, u64, u64) {
     let bw = std.num.min<u64>(78, if cols > 6 { cols - 6 } else { 12 })
     let max_h = if rows > 4 { rows - 4 } else { 6 }
-    let bh = std.num.min<u64>(19, max_h)
+    let bh = std.num.min<u64>(22, max_h)
     let bx = if cols > bw { (cols - bw) / 2 } else { 0 }
     (bx, 2u64, bw, bh)
 }
@@ -225,19 +247,22 @@ pub fn settings_list_rows(rows: u64) -> u64 {
 
 pub fn settings_row_label(row: u64) -> str {
     if row == 0 { return "Theme" }
-    if row == 1 { return "Sidebar visible" }
-    if row == 2 { return "Sidebar width" }
-    if row == 3 { return "Terminal height" }
-    if row == 4 { return "Terminal shell" }
-    if row == 5 { return "Editor indent" }
-    if row == 6 { return "Auto-close pairs" }
-    if row == 7 { return "Auto-complete" }
-    if row == 8 { return "LSP enabled" }
-    if row == 9 { return "Nerd Font icons" }
-    if row == 10 { return "Keymap mode" }
-    if row == 11 { return "Custom theme dirs" }
-    if row == 12 { return "Reload from disk" }
-    if row == 13 { return "Reset defaults" }
+    if row == 1 { return "App font" }
+    if row == 2 { return "Code editor font" }
+    if row == 3 { return "Terminal font" }
+    if row == 4 { return "Sidebar visible" }
+    if row == 5 { return "Sidebar width" }
+    if row == 6 { return "Terminal height" }
+    if row == 7 { return "Terminal shell" }
+    if row == 8 { return "Editor indent" }
+    if row == 9 { return "Auto-close pairs" }
+    if row == 10 { return "Auto-complete" }
+    if row == 11 { return "LSP enabled" }
+    if row == 12 { return "Nerd Font icons" }
+    if row == 13 { return "Keymap mode" }
+    if row == 14 { return "Extra theme dirs" }
+    if row == 15 { return "Reload from disk" }
+    if row == 16 { return "Reset defaults" }
     "Keybindings"
 }
 
@@ -246,27 +271,43 @@ pub fn App.settings_row_value(a: App, row: u64) -> str {
         if a.settings.theme.is_empty() { return a.theme_name.clone() }
         return a.settings.theme.clone()
     }
-    if row == 1 { return if a.settings.sidebar_visible { "on" } else { "off" } }
-    if row == 2 { return "${a.settings.sidebar_width} cols" }
+    if row == 1 {
+        if a.settings.app_font.is_empty() { return "terminal default" }
+        return a.settings.app_font.clone()
+    }
+    if row == 2 {
+        if a.settings.editor_font.is_empty() {
+            return if a.settings.app_font.is_empty() { "terminal default" } else { "matches app font" }
+        }
+        return a.settings.editor_font.clone()
+    }
     if row == 3 {
+        if a.settings.terminal_font.is_empty() {
+            return if a.settings.app_font.is_empty() { "terminal default" } else { "matches app font" }
+        }
+        return a.settings.terminal_font.clone()
+    }
+    if row == 4 { return if a.settings.sidebar_visible { "on" } else { "off" } }
+    if row == 5 { return "${a.settings.sidebar_width} cols" }
+    if row == 6 {
         if a.settings.terminal_height == 0u64 { return "auto" }
         return "${a.settings.terminal_height} rows"
     }
-    if row == 4 {
+    if row == 7 {
         if a.settings.terminal_shell.is_empty() { return "environment default" }
         return a.settings.terminal_shell.clone()
     }
-    if row == 5 {
+    if row == 8 {
         if a.settings.editor_indent == 0u64 { return "per-language" }
         return "${a.settings.editor_indent} spaces"
     }
-    if row == 6 { return if a.settings.auto_close { "on" } else { "off" } }
-    if row == 7 { return if a.settings.auto_complete { "on" } else { "off" } }
-    if row == 8 { return if a.settings.lsp_enabled { "on" } else { "off" } }
-    if row == 9 { return if a.settings.nerd_fonts { "on" } else { "off" } }
-    if row == 10 { return a.settings.keymap_mode.clone() }
-    if row == 11 {
-        if a.settings.custom_theme_dirs.is_empty() { return "none" }
+    if row == 9 { return if a.settings.auto_close { "on" } else { "off" } }
+    if row == 10 { return if a.settings.auto_complete { "on" } else { "off" } }
+    if row == 11 { return if a.settings.lsp_enabled { "on" } else { "off" } }
+    if row == 12 { return if a.settings.nerd_fonts { "on" } else { "off" } }
+    if row == 13 { return a.settings.keymap_mode.clone() }
+    if row == 14 {
+        if a.settings.custom_theme_dirs.is_empty() { return "standard dirs" }
         let out = ""
         for i in 0..a.settings.custom_theme_dirs.len() {
             if i > 0 { out.push(", ") }
@@ -274,8 +315,8 @@ pub fn App.settings_row_value(a: App, row: u64) -> str {
         }
         return out
     }
-    if row == 12 { return "Enter" }
-    if row == 13 { return "Enter" }
+    if row == 15 { return "Enter" }
+    if row == 16 { return "Enter" }
     "Enter / F9"
 }
 
@@ -312,28 +353,43 @@ pub fn App.commit_settings_edit(mut a: App) needs { std.sys.Fs } {
         } else {
             a.settings_status = "unknown theme id"
         }
-    } else if row == 4 {
+    } else if row == 1 {
+        a.settings.app_font = a.settings_prompt_text.trim()
+        a.settings_status = if a.settings.app_font.is_empty() {
+            "app font uses terminal default"
+        } else {
+            "app font: ${a.settings.app_font}"
+        }
+    } else if row == 2 {
+        a.settings.editor_font = a.settings_prompt_text.trim()
+        a.settings_status = if a.settings.editor_font.is_empty() {
+            "code editor font uses the app font"
+        } else {
+            "code editor font: ${a.settings.editor_font}"
+        }
+    } else if row == 3 {
+        a.settings.terminal_font = a.settings_prompt_text.trim()
+        a.settings_status = if a.settings.terminal_font.is_empty() {
+            "terminal font uses the app font"
+        } else {
+            "terminal font: ${a.settings.terminal_font}"
+        }
+    } else if row == 7 {
         a.settings.terminal_shell = a.settings_prompt_text.trim()
         a.settings_status = if a.settings.terminal_shell.is_empty() {
             "terminal shell uses environment default"
         } else {
             "terminal shell: ${a.settings.terminal_shell}"
         }
-    } else if row == 11 {
+    } else if row == 14 {
         let dirs: Vec<str> = Vec.new<str>()
         for part in a.settings_prompt_text.split(",") {
             let t = part.trim()
             if !t.is_empty() { dirs.push(t.clone()) }
         }
-        a.custom_theme_dirs = []
-        for d in dirs { if !d.is_empty() { a.custom_theme_dirs.push(d.clone()) } }
         a.settings.custom_theme_dirs = move dirs
-        let _ = a.reload_custom_themes()
-        if !a.settings.theme.is_empty() {
-            let tid = a.settings.theme.clone()
-            let _ = a.apply_theme_by_id(tid)
-        }
-        a.settings_status = "custom theme directories updated"
+        a.apply_settings()
+        a.settings_status = "extra theme directories updated"
     }
     a.settings_prompt = false
     let _ = a.save_settings()
@@ -358,13 +414,13 @@ pub fn App.adjust_setting_row(mut a: App, row: u64, delta: i64) needs { std.sys.
         let _ = a.save_settings()
         return
     }
-    if row == 1 {
+    if row == 4 {
         if delta != 0 {
             a.settings.sidebar_visible = !a.settings.sidebar_visible
             a.sidebar.visible = a.settings.sidebar_visible
             if a.sidebar.visible { a.sidebar.rebuild() }
         }
-    } else if row == 2 {
+    } else if row == 5 {
         let step: i64 = if delta == 0 { 2 } else if delta < 0 { -2 } else { 2 }
         let cur = a.settings.sidebar_width.to_i64()
         let next = cur + step
@@ -372,7 +428,7 @@ pub fn App.adjust_setting_row(mut a: App, row: u64, delta: i64) needs { std.sys.
         a.settings.sidebar_width = clamped.to_u64()
         a.sidebar.width = a.settings.sidebar_width
         a.refit_code_view()
-    } else if row == 3 {
+    } else if row == 6 {
         let step: i64 = if delta == 0 { 2 } else if delta < 0 { -2 } else { 2 }
         let base = if a.settings.terminal_height == 0u64 {
             if a.term_open { terminal_panel_h(a) } else { 12u64 }
@@ -384,28 +440,28 @@ pub fn App.adjust_setting_row(mut a: App, row: u64, delta: i64) needs { std.sys.
         let clamped = if raw < 0 { 0 } else if raw > max_h { max_h } else { raw }
         a.settings.terminal_height = clamped.to_u64()
         a.set_terminal_height(a.settings.terminal_height)
-    } else if row == 5 {
+    } else if row == 8 {
         let step: i64 = if delta < 0 { -1 } else { 1 }
         let next = a.settings.editor_indent.to_i64() + step
         let clamped = if next < 0 { 0 } else if next > 8 { 8 } else { next }
         a.settings.editor_indent = clamped.to_u64()
         a.sync_editor_settings()
-    } else if row == 6 {
+    } else if row == 9 {
         if delta != 0 { a.settings.auto_close = !a.settings.auto_close }
-    } else if row == 7 {
+    } else if row == 10 {
         if delta != 0 { a.settings.auto_complete = !a.settings.auto_complete }
-    } else if row == 8 {
+    } else if row == 11 {
         if delta != 0 {
             a.settings.lsp_enabled = !a.settings.lsp_enabled
             if a.settings.lsp_enabled { a.lsp_restart_req = true } else { a.lsp_status = "lsp: disabled" }
         }
-    } else if row == 9 {
+    } else if row == 12 {
         if delta != 0 { a.settings.nerd_fonts = !a.settings.nerd_fonts }
-    } else if row == 10 {
+    } else if row == 13 {
         if delta != 0 {
             a.settings.keymap_mode = if a.settings.keymap_mode == "physical" { "character" } else { "physical" }
         }
-    } else if row == 12 {
+    } else if row == 15 {
         a.reload_settings()
         return
     }
@@ -413,15 +469,60 @@ pub fn App.adjust_setting_row(mut a: App, row: u64, delta: i64) needs { std.sys.
     let _ = a.save_settings()
 }
 
+/// Restores one settings row to its built-in default without touching other options.
+pub fn App.reset_setting_row_default(mut a: App, row: u64) -> bool needs { std.sys.Fs } {
+    if row == 15 || row == 16 { return false }
+    if row == 0 {
+        a.settings.theme = "ember-darkroom"
+    } else if row == 1 {
+        a.settings.app_font = ""
+    } else if row == 2 {
+        a.settings.editor_font = ""
+    } else if row == 3 {
+        a.settings.terminal_font = ""
+    } else if row == 4 {
+        a.settings.sidebar_visible = true
+    } else if row == 5 {
+        a.settings.sidebar_width = 26u64
+    } else if row == 6 {
+        a.settings.terminal_height = 0u64
+    } else if row == 7 {
+        a.settings.terminal_shell = ""
+    } else if row == 8 {
+        a.settings.editor_indent = 0u64
+    } else if row == 9 {
+        a.settings.auto_close = true
+    } else if row == 10 {
+        a.settings.auto_complete = true
+    } else if row == 11 {
+        a.settings.lsp_enabled = true
+        a.lsp_restart_req = true
+    } else if row == 12 {
+        a.settings.nerd_fonts = true
+    } else if row == 13 {
+        a.settings.keymap_mode = "character"
+    } else if row == 14 {
+        a.settings.custom_theme_dirs = []
+    } else if row == 17 {
+        a.settings.keybinds = []
+        a.keybinds = default_keybinds()
+    } else {
+        return false
+    }
+    a.apply_settings()
+    if row == 4 && a.sidebar.visible { a.sidebar.rebuild() }
+    a.settings_status = "${settings_row_label(row)} reset to default"
+    let _ = a.save_settings()
+    true
+}
+
 pub fn App.reset_settings_defaults(mut a: App) needs { std.sys.Fs } {
     let keep_path = a.settings_path.clone()
     a.settings = Settings { theme: "ember-darkroom" }
     a.settings_path = keep_path
     a.keybinds = default_keybinds()
-    a.custom_theme_dirs = []
-    let _ = a.reload_custom_themes()
-    a.sync_editor_settings()
     a.apply_settings()
+    if a.sidebar.visible { a.sidebar.rebuild() }
     a.settings_status = "settings reset to defaults"
     a.collect_keybind_overrides()
     let _ = a.save_settings()
@@ -477,24 +578,29 @@ pub fn App.handle_settings_overlay_key(mut a: App, code: u32, mods: u8) -> bool 
         a.settings_sel = n - 1u64
     } else if code == terminal.KEY_ENTER || code == 13u32 {
         let row = a.settings_sel
-        if row == 0 || row == 4 || row == 11 {
+        if row == 0 || row == 1 || row == 2 || row == 3 || row == 7 || row == 14 {
             a.settings_prompt = true
             a.settings_prompt_row = row
             a.settings_prompt_text = match row {
                 0 => a.settings.theme.clone(),
-                4 => a.settings.terminal_shell.clone(),
+                1 => a.settings.app_font.clone(),
+                2 => a.settings.editor_font.clone(),
+                3 => a.settings.terminal_font.clone(),
+                7 => a.settings.terminal_shell.clone(),
                 _ => if a.settings.custom_theme_dirs.is_empty() { "" } else { a.settings_row_value(row) },
             }
             a.settings_status = "editing — Enter commits, Esc cancels"
-        } else if row == 12 {
+        } else if row == 15 {
             a.reload_settings()
-        } else if row == 13 {
+        } else if row == 16 {
             a.reset_settings_defaults()
-        } else if row == 14 {
+        } else if row == 17 {
             a.open_keybind_overlay(true)
         } else {
             a.adjust_setting_row(row, 1i64)
         }
+    } else if !ctrl && !alt && !extra && (code == terminal.KEY_DELETE || matches_letter(code, 'd')) {
+        let _ = a.reset_setting_row_default(a.settings_sel)
     } else if !ctrl && !alt && !extra && matches_letter(code, 'r') {
         a.reload_settings()
     } else if !ctrl && !alt && !extra && matches_letter(code, 's') {
@@ -533,19 +639,22 @@ pub fn handle_settings_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64) -
             if idx < settings_row_count() {
                 a.settings_sel = idx
                 let row = a.settings_sel
-                if row == 0 || row == 4 || row == 11 {
+                if row == 0 || row == 1 || row == 2 || row == 3 || row == 7 || row == 14 {
                     a.settings_prompt = true
                     a.settings_prompt_row = row
                     a.settings_prompt_text = match row {
                         0 => a.settings.theme.clone(),
-                        4 => a.settings.terminal_shell.clone(),
+                        1 => a.settings.app_font.clone(),
+                        2 => a.settings.editor_font.clone(),
+                        3 => a.settings.terminal_font.clone(),
+                        7 => a.settings.terminal_shell.clone(),
                         _ => if a.settings.custom_theme_dirs.is_empty() { "" } else { a.settings_row_value(row) },
                     }
-                } else if row == 12 {
+                } else if row == 15 {
                     a.reload_settings()
-                } else if row == 13 {
+                } else if row == 16 {
                     a.reset_settings_defaults()
-                } else if row == 14 {
+                } else if row == 17 {
                     a.open_keybind_overlay(true)
                 } else {
                     let left = x < g.0 + g.2 / 2u64

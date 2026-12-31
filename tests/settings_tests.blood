@@ -1,5 +1,19 @@
 namespace gruv
 
+priv fn has_theme(a: App, id: str) -> bool {
+    for t in a.themes {
+        if t.id == id { return true }
+    }
+    false
+}
+
+priv fn cmd_has_title(a: App, title: str) -> bool {
+    for c in a.cmd_items {
+        if c.title == title { return true }
+    }
+    false
+}
+
 test "settings path honors GRUV_SETTINGS_FILE and platform config directories" {
     provide { std.sys.SystemFs, std.sys.Env.Test } {
         std.sys.Env.Test.unset("GRUV_SETTINGS_FILE")
@@ -28,7 +42,7 @@ test "partial settings JSON applies live and preserves defaults" {
         let sp = std.path.join(root, "settings.json")
         let note = std.path.join(root, "note.txt")
         std.sys.write_text(note, "one\ntwo\n")?
-        let raw = "{\"theme\":\"tokyo-night\",\"custom_theme_dirs\":[\"/tmp/gruv-themes\"],\"sidebar_visible\":false,\"sidebar_width\":34,\"terminal_height\":14,\"terminal_shell\":\"/bin/zsh\",\"editor_indent\":2,\"auto_close\":false,\"auto_complete\":false,\"lsp_enabled\":false,\"nerd_fonts\":false,\"keymap_mode\":\"physical\",\"keybinds\":[{\"id\":\"settings.show\",\"chord\":\"ctrl+shift+s\"}]}"
+        let raw = "{\"theme\":\"tokyo-night\",\"app_font\":\"JetBrainsMono NF\",\"editor_font\":\"Iosevka\",\"terminal_font\":\"Fira Code\",\"custom_theme_dirs\":[\"/tmp/gruv-themes\"],\"sidebar_visible\":false,\"sidebar_width\":34,\"terminal_height\":14,\"terminal_shell\":\"/bin/zsh\",\"editor_indent\":2,\"auto_close\":false,\"auto_complete\":false,\"lsp_enabled\":false,\"nerd_fonts\":false,\"keymap_mode\":\"physical\",\"keybinds\":[{\"id\":\"settings.show\",\"chord\":\"ctrl+shift+s\"}]}"
         std.sys.write_text(sp, raw)?
 
         let app = App.new(root)
@@ -40,6 +54,9 @@ test "partial settings JSON applies live and preserves defaults" {
         assert app.reload_settings_from_disk()
         assert app.theme_id == "tokyo-night"
         assert app.palette.bg == terminal.hex_color(0x1A1B26)
+        assert app.settings.app_font == "JetBrainsMono NF"
+        assert app.settings.editor_font == "Iosevka"
+        assert app.settings.terminal_font == "Fira Code"
         assert !app.sidebar.visible
         assert app.sidebar.width == 34u64
         assert app.term_height == 14u64
@@ -64,6 +81,9 @@ test "partial settings JSON applies live and preserves defaults" {
         let st: Settings = std.json.decode<Settings>(saved)?
         assert st.sidebar_width == 44u64
         assert st.theme == "tokyo-night"
+        assert st.app_font == "JetBrainsMono NF"
+        assert st.editor_font == "Iosevka"
+        assert st.terminal_font == "Fira Code"
 
         // Invalid JSON keeps the running configuration untouched.
         std.sys.write_text(sp, "{not-json")?
@@ -82,6 +102,9 @@ test "partial settings JSON applies live and preserves defaults" {
         assert app.sidebar.visible
         assert app.settings.lsp_enabled
         assert app.buffers[0].indent == 4u64
+        assert app.settings.app_font.is_empty()
+        assert app.settings.editor_font.is_empty()
+        assert app.settings.terminal_font.is_empty()
         let reread: Settings = std.json.decode<Settings>(std.sys.Fs.read_text(sp)?)?
         assert reread.sidebar_width == 40u64
         assert reread.terminal_height == 12u64
@@ -103,9 +126,9 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         app.open_settings_overlay()
         assert app.settings_open
 
-        // Row 1 toggles sidebar visibility and persists immediately.
-        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
-        assert app.settings_sel == 1u64
+        // Row 4 toggles sidebar visibility and persists immediately.
+        for _ in 0..4 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 4u64
         let _ = app.handle_settings_overlay_key(terminal.KEY_RIGHT, 0)
         assert !app.settings.sidebar_visible
         assert !app.sidebar.visible
@@ -114,7 +137,7 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         let v1: Settings = std.json.decode<Settings>(s1)?
         assert !v1.sidebar_visible
 
-        // Row 2 adjusts width.
+        // Row 5 adjusts width.
         let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
         let _ = app.handle_settings_overlay_key(terminal.KEY_RIGHT, 0)
         assert app.settings.sidebar_width == 28u64
@@ -131,13 +154,13 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         assert !app.settings_prompt
         assert app.theme_id == "tokyo-night"
 
-        // Row 11 custom theme dirs commits a comma-separated list live.
+        // Row 14 extra theme dirs commits a comma-separated list live.
         let d1dir = std.path.join(root, "themes-a")
         let d2dir = std.path.join(root, "themes-b")
         app.settings.custom_theme_dirs = [d1dir.clone()]
         let _ = app.handle_settings_overlay_key(terminal.KEY_HOME, 0)
-        for _ in 0..11 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
-        assert app.settings_sel == 11u64
+        for _ in 0..14 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 14u64
         let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
         assert app.settings_prompt
         app.settings_prompt_text = "${d1dir},${d2dir}"
@@ -145,9 +168,9 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         assert app.settings.custom_theme_dirs.len() == 2
         assert app.custom_theme_dirs.len() == 2
 
-        // Row 14 opens the keybinding editor.
+        // Row 17 opens the keybinding editor.
         let _ = app.handle_settings_overlay_key(terminal.KEY_END, 0)
-        assert app.settings_sel == 14u64
+        assert app.settings_sel == 17u64
         let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
         assert app.kb_open
         assert !app.settings_open
@@ -156,27 +179,219 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         app.open_settings_overlay()
         let g = settings_box_geom(app.cols, app.rows)
         let row_x = g.0 + g.2 - 4u64
-        let y_row1 = g.1 + 3u64 + 1u64
-        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, row_x, y_row1)
+        let y_row4 = g.1 + 3u64 + 4u64
+        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, row_x, y_row4)
         assert app.settings_open
         app.settings.sidebar_visible = false
         app.sidebar.visible = false
-        // Clicking the right half of row 1 toggles back on.
-        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, row_x, y_row1)
+        // Clicking the right half of row 4 toggles back on.
+        let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, row_x, y_row4)
         assert app.settings.sidebar_visible
         let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, 1u64, 1u64)
         assert !app.settings_open
 
         // Reset defaults restores theme, layout and keymap.
         app.open_settings_overlay()
-        for _ in 0..13 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
-        assert app.settings_sel == 13u64
+        for _ in 0..16 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 16u64
         let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
         assert app.theme_id == "ember-darkroom"
         assert app.settings.sidebar_visible
         assert app.settings.sidebar_width == 26u64
         assert app.settings.keymap_mode == "character"
         assert app.settings.custom_theme_dirs.len() == 0
+    }
+}
+
+test "settings fonts persist, resolve by focus, and reset individually" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-settings-fonts")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let sp = std.path.join(root, "settings.json")
+        let app = App.new(root)
+        app.cols = 120
+        app.rows = 40
+        app.settings_path = sp.clone()
+        app.open_settings_overlay()
+
+        // Rows 1-3 edit app, code editor, and terminal font family names.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        assert app.settings_sel == 1u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings_prompt
+        app.settings_prompt_text = "JetBrainsMono NF"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.app_font == "JetBrainsMono NF"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        app.settings_prompt_text = "Iosevka"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.editor_font == "Iosevka"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        app.settings_prompt_text = "Fira Code"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.terminal_font == "Fira Code"
+
+        let saved: Settings = std.json.decode<Settings>(std.sys.Fs.read_text(sp)?)?
+        assert saved.app_font == "JetBrainsMono NF"
+        assert saved.editor_font == "Iosevka"
+        assert saved.terminal_font == "Fira Code"
+
+        // Focus selects the matching font and falls back to the app font.
+        app.sidebar_focus = true
+        assert app.active_font_region() == "app"
+        assert app.active_font_name() == "JetBrainsMono NF"
+        app.sidebar_focus = false
+        app.settings_open = false
+        assert app.active_font_region() == "editor"
+        assert app.active_font_name() == "Iosevka"
+        app.term_open = true
+        app.term_focus = true
+        assert app.active_font_region() == "terminal"
+        assert app.active_font_name() == "Fira Code"
+        assert app.active_font_sequence() == "\x1b]50;Fira Code\x1b\\"
+        app.settings.editor_font = ""
+        app.term_open = false
+        app.term_focus = false
+        assert app.active_font_name() == "JetBrainsMono NF"
+        app.settings.app_font = ""
+        app.term_open = true
+        app.term_focus = true
+        assert app.active_font_name() == "Fira Code"
+        assert osc50_font_sequence("Fira;Code\x07") == "\x1b]50;FiraCode\x1b\\"
+        assert osc50_font_sequence("  ") == ""
+        assert osc50_font_reset_sequence() == "\x1b]50;\x1b\\"
+
+        // `d` resets only the selected row and persists the change.
+        app.settings.app_font = "Alpha"
+        app.settings.editor_font = "Beta"
+        app.settings.terminal_font = "Gamma"
+        app.settings.theme = "tokyo-night"
+        app.settings.sidebar_width = 44u64
+        app.sidebar.width = 44u64
+        app.open_settings_overlay()
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        assert app.settings_sel == 1u64
+        let _ = app.handle_settings_overlay_key('d', 0)
+        assert app.settings.app_font.is_empty()
+        assert app.settings.editor_font == "Beta"
+        assert app.settings.terminal_font == "Gamma"
+        assert app.settings.theme == "tokyo-night"
+        assert app.settings_status == "App font reset to default"
+        let after_single: Settings = std.json.decode<Settings>(std.sys.Fs.read_text(sp)?)?
+        assert after_single.app_font.is_empty()
+        assert after_single.editor_font == "Beta"
+        for _ in 0..4 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 5u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DELETE, 0)
+        assert app.settings.sidebar_width == 26u64
+        assert app.sidebar.width == 26u64
+        assert app.settings.theme == "tokyo-night"
+
+        // Reset-all restores every font and layout default.
+        app.reset_settings_defaults()
+        assert app.settings.app_font.is_empty()
+        assert app.settings.editor_font.is_empty()
+        assert app.settings.terminal_font.is_empty()
+        assert app.theme_id == "ember-darkroom"
+        assert app.settings.sidebar_width == 26u64
+    }
+}
+
+test "custom themes survive settings reload, single reset, and reset all" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-theme-settings")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        std.sys.Env.Test.unset("GRUV_THEMES_DIR")
+        std.sys.Env.Test.unset("HOME")
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        std.sys.Env.Test.unset("APPDATA")
+        let root = td.path()
+        let standard_dir = std.path.join(std.path.join(root, ".gruv"), "themes")
+        let _ = std.sys.Fs.make_dir_all(standard_dir) catch { std.sys.IoError { .. } => assert false }
+        let _ = std.sys.write_text(
+            std.path.join(standard_dir, "lagoon.json"),
+            "{\"name\":\"Lagoon\",\"colors\":{\"bg\":\"#0A2233\",\"accent\":\"#33DDBB\"}}",
+        ) catch { std.sys.IoError { .. } => assert false }
+        let extra_dir = std.path.join(root, "extra-themes")
+        let _ = std.sys.Fs.make_dir_all(extra_dir) catch { std.sys.IoError { .. } => assert false }
+        let _ = std.sys.write_text(
+            std.path.join(extra_dir, "coral.json"),
+            "{\"name\":\"Coral\",\"colors\":{\"bg\":\"#221100\",\"accent\":\"#FF7755\"}}",
+        ) catch { std.sys.IoError { .. } => assert false }
+
+        let sp = std.path.join(root, "settings.json")
+        std.sys.write_text(sp, "{\"theme\":\"ember-darkroom\",\"custom_theme_dirs\":[]}")?
+        let app = App.new(root)
+        app.cols = 120
+        app.rows = 40
+        app.session_path = std.path.join(root, "session.json")
+        app.settings_path = sp.clone()
+        app.load_custom_themes_at_start()
+        assert app.default_theme_dirs.len() == 1
+        assert app.custom_theme_dirs.len() == 1
+        assert has_theme(app, "custom-lagoon")
+
+        // Loading settings with an empty custom_theme_dirs keeps discovered themes.
+        assert app.reload_settings_from_disk()
+        assert has_theme(app, "custom-lagoon")
+        assert app.custom_theme_dirs.len() == 1
+        app.open_command_palette()
+        for s in "lagoon".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert cmd_has_title(app, "Theme: Lagoon")
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+
+        // Saving and rescanning the file still keeps custom themes in commands.
+        app.settings.sidebar_width = 30u64
+        assert app.save_settings()
+        assert app.reload_settings_from_disk()
+        assert app.settings.sidebar_width == 30u64
+        assert has_theme(app, "custom-lagoon")
+        assert app.custom_theme_dirs.len() == 1
+
+        // Extra dirs layer on top of standard dirs and survive reload.
+        app.settings.custom_theme_dirs = [extra_dir.clone()]
+        app.apply_settings()
+        assert has_theme(app, "custom-lagoon")
+        assert has_theme(app, "custom-coral")
+        assert app.custom_theme_dirs.len() == 2
+        assert app.save_settings()
+        assert app.reload_settings_from_disk()
+        assert has_theme(app, "custom-lagoon")
+        assert has_theme(app, "custom-coral")
+
+        // Single-row reset returns to standard dirs while keeping standard themes.
+        app.open_settings_overlay()
+        for _ in 0..14 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 14u64
+        let _ = app.handle_settings_overlay_key('d', 0)
+        assert app.settings.custom_theme_dirs.is_empty()
+        assert app.custom_theme_dirs.len() == 1
+        assert has_theme(app, "custom-lagoon")
+        assert !has_theme(app, "custom-coral")
+        assert app.settings_status == "Extra theme dirs reset to default"
+        app.open_command_palette()
+        for s in "lagoon".chars() {
+            let _ = app.handle_key(s, 0, terminal.KEY_PRESS)
+        }
+        assert cmd_has_title(app, "Theme: Lagoon")
+        let _ = app.handle_key(terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+
+        // Reset-all also restores standard discovered dirs rather than wiping them.
+        app.settings.custom_theme_dirs = [extra_dir.clone()]
+        app.apply_settings()
+        assert has_theme(app, "custom-coral")
+        app.reset_settings_defaults()
+        assert has_theme(app, "custom-lagoon")
+        assert !has_theme(app, "custom-coral")
+        assert app.custom_theme_dirs.len() == 1
+        assert app.settings.custom_theme_dirs.is_empty()
+        let reset_settings: Settings = std.json.decode<Settings>(std.sys.Fs.read_text(sp)?)?
+        assert reset_settings.custom_theme_dirs.len() == 0
     }
 }
 

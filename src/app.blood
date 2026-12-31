@@ -56,6 +56,7 @@ pub struct App {
     pub theme_preview_prev_name: str = ""
     pub theme_preview_prev_palette: Palette = Palette {}
     pub custom_theme_dirs: Vec<str> = []
+    pub default_theme_dirs: Vec<str> = []
     pub session_path: str = ""
     pub sidebar: Sidebar
     pub sidebar_focus: bool = false

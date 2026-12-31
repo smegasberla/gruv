@@ -748,7 +748,13 @@ pub fn App.reload_custom_themes(mut a: App) -> u64 needs { std.sys.Fs } {
 }
 
 /// Discovers custom-theme directories from the environment and loads them.
+/// The discovered directories stay pinned separately so settings reloads and resets
+/// never drop standard custom themes when `settings.custom_theme_dirs` is empty.
 pub fn App.load_custom_themes_at_start(mut a: App) needs { std.sys.Fs, std.sys.Env } {
-    a.custom_theme_dirs = custom_theme_dirs(a.sidebar.root)
+    a.default_theme_dirs = custom_theme_dirs(a.sidebar.root)
+    a.custom_theme_dirs = []
+    for d in a.default_theme_dirs {
+        if !d.is_empty() { a.custom_theme_dirs.push(d.clone()) }
+    }
     let _ = a.reload_custom_themes()
 }

@@ -1,0 +1,57 @@
+namespace gruv
+
+/// Returns the settings region whose font should be active for the current focus.
+pub fn App.active_font_region(a: App) -> str {
+    if a.term_open && a.term_focus { return "terminal" }
+    if !a.settings_open
+        && !a.cmd_open
+        && !a.kb_open
+        && !a.lens_open
+        && !a.find_open
+        && !a.rename_open
+        && !a.hover_open
+        && a.side_prompt_mode == 0u8
+        && !a.sidebar_focus
+        && !a.thumb_active {
+        return "editor"
+    }
+    "app"
+}
+
+/// Resolves the configured font name for the active focus, falling back to the app font.
+pub fn App.active_font_name(a: App) -> str {
+    let reg = a.active_font_region()
+    if reg == "terminal" && !a.settings.terminal_font.is_empty() {
+        return a.settings.terminal_font.clone()
+    }
+    if reg == "editor" && !a.settings.editor_font.is_empty() {
+        return a.settings.editor_font.clone()
+    }
+    a.settings.app_font.clone()
+}
+
+/// Removes control bytes and OSC separators that could corrupt an OSC 50 sequence.
+pub fn sanitize_font_name(name: str) -> str {
+    let out = ""
+    for c in name.trim().chars() {
+        let allowed = c >= 32u32 && c != 59u32 && c != 127u32 && !(c >= 128u32 && c <= 159u32)
+        if allowed { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// Builds an OSC 50 font-set sequence. Terminals without OSC 50 support ignore it.
+pub fn osc50_font_sequence(name: str) -> str {
+    let clean = sanitize_font_name(name)
+    if clean.is_empty() { return "" }
+    "\x1b]50;${clean}\x1b\\"
+}
+
+/// Empty OSC 50 payload; supported terminals restore their default font when available.
+pub fn osc50_font_reset_sequence() -> str {
+    "\x1b]50;\x1b\\"
+}
+
+pub fn App.active_font_sequence(a: App) -> str {
+    osc50_font_sequence(a.active_font_name())
+}

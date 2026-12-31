@@ -78,6 +78,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     let thost: TermHost = TermHost {}
     let term_rows: u64 = 0u64
     let term_cols: u64 = 0u64
+    let last_font_seq = ""
 
     loop {
         if !host.is_tty() || done { break }
@@ -150,6 +151,13 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
             if !rt.flush(mut host) { break }
             flush_system_clipboard(mut host, app)
             app.osc52_clipboard = ""
+            let font_seq = app.active_font_sequence()
+            if font_seq != last_font_seq {
+                let write_seq = if font_seq.is_empty() { osc50_font_reset_sequence() } else { font_seq.clone() }
+                last_font_seq = font_seq.clone()
+                let fbytes: [u8] = write_seq
+                let _ = host.write(fbytes)
+            }
             dirty = false
         }
 
@@ -201,6 +209,11 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
             if app.poll_prism_languages() { dirty = true }
         }
         if rt.is_dirty() { dirty = true }
+    }
+    if !last_font_seq.is_empty() {
+        let reset = osc50_font_reset_sequence()
+        let fbytes: [u8] = reset
+        let _ = host.write(fbytes)
     }
     app.save_session()
     TermHost.dispose(move thost)

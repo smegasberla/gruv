@@ -1059,7 +1059,7 @@ priv fn paint_settings_overlay(mut g: terminal.Grid, a: App, cols: u64, rows: u6
     let foot = if a.settings_prompt {
         " type value · Enter commit · Esc cancel "
     } else {
-        " ↑↓ select · Enter/←/→ edit/toggle · r reload · s save · Esc close "
+        " ↑↓ select · Enter/←/→ edit · d reset · r/s load/save · Esc close "
     }
     let fw = std.text.str_width(foot)
     if fw + 6 < bw {
