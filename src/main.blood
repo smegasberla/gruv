@@ -68,6 +68,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     }
     app.open_startup_targets(startup_args, restored)
     let lsp = LspClient.new()
+    let discord = DiscordClient.new()
 
     let buf: [u8; 4096] = [0u8; 4096]
     let events: Vec<terminal.Event> = Vec.new<terminal.Event>()
@@ -201,6 +202,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
         }
         let lsp_dirty = lsp.tick(mut app)
         if lsp_dirty { dirty = true }
+        discord.tick(app, host.now())
         let poll_now = host.now()
         if poll_now >= last_disk_poll + 200000000u64 {
             last_disk_poll = poll_now
@@ -218,6 +220,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     app.save_session()
     TermHost.dispose(move thost)
     lsp.shutdown()
+    discord.shutdown()
     terminal.Host.close(move host).to_u8()
 }
 

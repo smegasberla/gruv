@@ -42,7 +42,7 @@ test "partial settings JSON applies live and preserves defaults" {
         let sp = std.path.join(root, "settings.json")
         let note = std.path.join(root, "note.txt")
         std.sys.write_text(note, "one\ntwo\n")?
-        let raw = "{\"theme\":\"tokyo-night\",\"app_font\":\"JetBrainsMono NF\",\"editor_font\":\"Iosevka\",\"terminal_font\":\"Fira Code\",\"custom_theme_dirs\":[\"/tmp/gruv-themes\"],\"sidebar_visible\":false,\"sidebar_width\":34,\"terminal_height\":14,\"terminal_shell\":\"/bin/zsh\",\"editor_indent\":2,\"auto_close\":false,\"auto_complete\":false,\"lsp_enabled\":false,\"nerd_fonts\":false,\"keymap_mode\":\"physical\",\"keybinds\":[{\"id\":\"settings.show\",\"chord\":\"ctrl+shift+s\"}]}"
+        let raw = "{\"theme\":\"tokyo-night\",\"app_font\":\"JetBrainsMono NF\",\"editor_font\":\"Iosevka\",\"terminal_font\":\"Fira Code\",\"custom_theme_dirs\":[\"/tmp/gruv-themes\"],\"sidebar_visible\":false,\"sidebar_width\":34,\"terminal_height\":14,\"terminal_shell\":\"/bin/zsh\",\"editor_indent\":2,\"auto_close\":false,\"auto_complete\":false,\"lsp_enabled\":false,\"nerd_fonts\":false,\"keymap_mode\":\"physical\",\"discord_enabled\":false,\"discord_client_id\":\"123456789012345678\",\"discord_logo_asset\":\"custom_logo\",\"keybinds\":[{\"id\":\"settings.show\",\"chord\":\"ctrl+shift+s\"}]}"
         std.sys.write_text(sp, raw)?
 
         let app = App.new(root)
@@ -68,6 +68,9 @@ test "partial settings JSON applies live and preserves defaults" {
         assert !app.settings.lsp_enabled
         assert !app.settings.nerd_fonts
         assert app.settings.keymap_mode == "physical"
+        assert !app.settings.discord_enabled
+        assert app.settings.discord_client_id == "123456789012345678"
+        assert app.settings.discord_logo_asset == "custom_logo"
         assert app.settings.version == 1u64
         assert app.settings.custom_theme_dirs.len() == 1
         assert app.custom_theme_dirs.len() == 1
@@ -84,6 +87,9 @@ test "partial settings JSON applies live and preserves defaults" {
         assert st.app_font == "JetBrainsMono NF"
         assert st.editor_font == "Iosevka"
         assert st.terminal_font == "Fira Code"
+        assert !st.discord_enabled
+        assert st.discord_client_id == "123456789012345678"
+        assert st.discord_logo_asset == "custom_logo"
 
         // Invalid JSON keeps the running configuration untouched.
         std.sys.write_text(sp, "{not-json")?
@@ -105,6 +111,9 @@ test "partial settings JSON applies live and preserves defaults" {
         assert app.settings.app_font.is_empty()
         assert app.settings.editor_font.is_empty()
         assert app.settings.terminal_font.is_empty()
+        assert app.settings.discord_enabled
+        assert app.settings.discord_client_id.is_empty()
+        assert app.settings.discord_logo_asset == "gruv_logo"
         let reread: Settings = std.json.decode<Settings>(std.sys.Fs.read_text(sp)?)?
         assert reread.sidebar_width == 40u64
         assert reread.terminal_height == 12u64
@@ -168,9 +177,33 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         assert app.settings.custom_theme_dirs.len() == 2
         assert app.custom_theme_dirs.len() == 2
 
-        // Row 17 opens the keybinding editor.
-        let _ = app.handle_settings_overlay_key(terminal.KEY_END, 0)
+        // Rows 15-17 toggle Discord activity and edit its client ID and logo asset.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        assert app.settings_sel == 15u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert !app.settings.discord_enabled
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
+        assert app.settings_sel == 16u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings_prompt
+        app.settings_prompt_text = "not-numeric"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.discord_client_id.is_empty()
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        app.settings_prompt_text = "123456789012345678"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.discord_client_id == "123456789012345678"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0)
         assert app.settings_sel == 17u64
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings_prompt
+        app.settings_prompt_text = "gruv_logo_alt"
+        let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
+        assert app.settings.discord_logo_asset == "gruv_logo_alt"
+
+        // Row 20 opens the keybinding editor.
+        let _ = app.handle_settings_overlay_key(terminal.KEY_END, 0)
+        assert app.settings_sel == 20u64
         let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
         assert app.kb_open
         assert !app.settings_open
@@ -190,16 +223,19 @@ test "settings overlay edits saves reloads resets and handles mouse" {
         let _ = handle_settings_mouse(mut app, terminal.MOUSE_PRESS, 0u8, 1u64, 1u64)
         assert !app.settings_open
 
-        // Reset defaults restores theme, layout and keymap.
+        // Reset defaults restores theme, layout, keymap, and Discord defaults.
         app.open_settings_overlay()
-        for _ in 0..16 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
-        assert app.settings_sel == 16u64
+        for _ in 0..19 { let _ = app.handle_settings_overlay_key(terminal.KEY_DOWN, 0) }
+        assert app.settings_sel == 19u64
         let _ = app.handle_settings_overlay_key(terminal.KEY_ENTER, 0)
         assert app.theme_id == "ember-darkroom"
         assert app.settings.sidebar_visible
         assert app.settings.sidebar_width == 26u64
         assert app.settings.keymap_mode == "character"
         assert app.settings.custom_theme_dirs.len() == 0
+        assert app.settings.discord_enabled
+        assert app.settings.discord_client_id.is_empty()
+        assert app.settings.discord_logo_asset == "gruv_logo"
     }
 }
 

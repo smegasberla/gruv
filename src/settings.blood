@@ -21,6 +21,9 @@ pub struct Settings {
     pub nerd_fonts: bool = true
     pub keymap_mode: str = "character"
     pub keybinds: Vec<KeybindOverride> = []
+    pub discord_enabled: bool = true
+    pub discord_client_id: str = ""
+    pub discord_logo_asset: str = "gruv_logo"
 }
 
 /// Canonical on-disk settings path, honoring GRUV_SETTINGS_FILE and platform config dirs.
@@ -230,7 +233,7 @@ pub fn App.poll_settings_file(mut a: App) -> bool needs { std.sys.Fs } {
     false
 }
 
-pub fn settings_row_count() -> u64 { 18u64 }
+pub fn settings_row_count() -> u64 { 21u64 }
 
 pub fn settings_box_geom(cols: u64, rows: u64) -> (u64, u64, u64, u64) {
     let bw = std.num.min<u64>(78, if cols > 6 { cols - 6 } else { 12 })
@@ -261,8 +264,11 @@ pub fn settings_row_label(row: u64) -> str {
     if row == 12 { return "Nerd Font icons" }
     if row == 13 { return "Keymap mode" }
     if row == 14 { return "Extra theme dirs" }
-    if row == 15 { return "Reload from disk" }
-    if row == 16 { return "Reset defaults" }
+    if row == 15 { return "Discord activity" }
+    if row == 16 { return "Discord client ID" }
+    if row == 17 { return "Discord logo asset" }
+    if row == 18 { return "Reload from disk" }
+    if row == 19 { return "Reset defaults" }
     "Keybindings"
 }
 
@@ -315,8 +321,15 @@ pub fn App.settings_row_value(a: App, row: u64) -> str {
         }
         return out
     }
-    if row == 15 { return "Enter" }
-    if row == 16 { return "Enter" }
+    if row == 15 { return if a.settings.discord_enabled { "on" } else { "off" } }
+    if row == 16 {
+        let raw = a.settings.discord_client_id.trim()
+        if raw.is_empty() { return "not configured" }
+        return raw.clone()
+    }
+    if row == 17 { return discord_effective_logo(a) }
+    if row == 18 { return "Enter" }
+    if row == 19 { return "Enter" }
     "Enter / F9"
 }
 
@@ -390,6 +403,26 @@ pub fn App.commit_settings_edit(mut a: App) needs { std.sys.Fs } {
         a.settings.custom_theme_dirs = move dirs
         a.apply_settings()
         a.settings_status = "extra theme directories updated"
+    } else if row == 16 {
+        let cid = a.settings_prompt_text.trim()
+        if cid.is_empty() {
+            a.settings.discord_client_id = ""
+            a.settings_status = "Discord client ID cleared"
+        } else if discord_valid_client_id(cid) {
+            a.settings.discord_client_id = cid.clone()
+            a.settings_status = "Discord client ID: ${cid}"
+        } else {
+            a.settings_status = "Discord client ID must be numeric"
+        }
+    } else if row == 17 {
+        let logo = a.settings_prompt_text.trim()
+        if logo.is_empty() {
+            a.settings.discord_logo_asset = DISCORD_DEFAULT_LOGO
+            a.settings_status = "Discord logo asset: ${DISCORD_DEFAULT_LOGO}"
+        } else {
+            a.settings.discord_logo_asset = logo.clone()
+            a.settings_status = "Discord logo asset: ${logo}"
+        }
     }
     a.settings_prompt = false
     let _ = a.save_settings()
@@ -462,6 +495,8 @@ pub fn App.adjust_setting_row(mut a: App, row: u64, delta: i64) needs { std.sys.
             a.settings.keymap_mode = if a.settings.keymap_mode == "physical" { "character" } else { "physical" }
         }
     } else if row == 15 {
+        if delta != 0 { a.settings.discord_enabled = !a.settings.discord_enabled }
+    } else if row == 18 {
         a.reload_settings()
         return
     }
@@ -471,7 +506,7 @@ pub fn App.adjust_setting_row(mut a: App, row: u64, delta: i64) needs { std.sys.
 
 /// Restores one settings row to its built-in default without touching other options.
 pub fn App.reset_setting_row_default(mut a: App, row: u64) -> bool needs { std.sys.Fs } {
-    if row == 15 || row == 16 { return false }
+    if row == 18 || row == 19 { return false }
     if row == 0 {
         a.settings.theme = "ember-darkroom"
     } else if row == 1 {
@@ -503,7 +538,13 @@ pub fn App.reset_setting_row_default(mut a: App, row: u64) -> bool needs { std.s
         a.settings.keymap_mode = "character"
     } else if row == 14 {
         a.settings.custom_theme_dirs = []
+    } else if row == 15 {
+        a.settings.discord_enabled = true
+    } else if row == 16 {
+        a.settings.discord_client_id = ""
     } else if row == 17 {
+        a.settings.discord_logo_asset = DISCORD_DEFAULT_LOGO
+    } else if row == 20 {
         a.settings.keybinds = []
         a.keybinds = default_keybinds()
     } else {
@@ -578,7 +619,7 @@ pub fn App.handle_settings_overlay_key(mut a: App, code: u32, mods: u8) -> bool 
         a.settings_sel = n - 1u64
     } else if code == terminal.KEY_ENTER || code == 13u32 {
         let row = a.settings_sel
-        if row == 0 || row == 1 || row == 2 || row == 3 || row == 7 || row == 14 {
+        if row == 0 || row == 1 || row == 2 || row == 3 || row == 7 || row == 14 || row == 16 || row == 17 {
             a.settings_prompt = true
             a.settings_prompt_row = row
             a.settings_prompt_text = match row {
@@ -587,14 +628,16 @@ pub fn App.handle_settings_overlay_key(mut a: App, code: u32, mods: u8) -> bool 
                 2 => a.settings.editor_font.clone(),
                 3 => a.settings.terminal_font.clone(),
                 7 => a.settings.terminal_shell.clone(),
+                16 => a.settings.discord_client_id.clone(),
+                17 => a.settings.discord_logo_asset.clone(),
                 _ => if a.settings.custom_theme_dirs.is_empty() { "" } else { a.settings_row_value(row) },
             }
             a.settings_status = "editing — Enter commits, Esc cancels"
-        } else if row == 15 {
+        } else if row == 18 {
             a.reload_settings()
-        } else if row == 16 {
+        } else if row == 19 {
             a.reset_settings_defaults()
-        } else if row == 17 {
+        } else if row == 20 {
             a.open_keybind_overlay(true)
         } else {
             a.adjust_setting_row(row, 1i64)
@@ -639,7 +682,7 @@ pub fn handle_settings_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64) -
             if idx < settings_row_count() {
                 a.settings_sel = idx
                 let row = a.settings_sel
-                if row == 0 || row == 1 || row == 2 || row == 3 || row == 7 || row == 14 {
+                if row == 0 || row == 1 || row == 2 || row == 3 || row == 7 || row == 14 || row == 16 || row == 17 {
                     a.settings_prompt = true
                     a.settings_prompt_row = row
                     a.settings_prompt_text = match row {
@@ -648,13 +691,15 @@ pub fn handle_settings_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64) -
                         2 => a.settings.editor_font.clone(),
                         3 => a.settings.terminal_font.clone(),
                         7 => a.settings.terminal_shell.clone(),
+                        16 => a.settings.discord_client_id.clone(),
+                        17 => a.settings.discord_logo_asset.clone(),
                         _ => if a.settings.custom_theme_dirs.is_empty() { "" } else { a.settings_row_value(row) },
                     }
-                } else if row == 15 {
+                } else if row == 18 {
                     a.reload_settings()
-                } else if row == 16 {
+                } else if row == 19 {
                     a.reset_settings_defaults()
-                } else if row == 17 {
+                } else if row == 20 {
                     a.open_keybind_overlay(true)
                 } else {
                     let left = x < g.0 + g.2 / 2u64

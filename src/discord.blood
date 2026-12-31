@@ -1,0 +1,459 @@
+namespace gruv
+
+/// Local Discord Rich Presence client for the editor's status card.
+///
+/// Discord advertises Rich Presence over a local IPC stream (Unix-domain socket
+/// `discord-ipc-{0..9}` on Linux/macOS). Activity updates are framed as a little-endian
+/// 32-bit opcode + 32-bit payload length + UTF-8 JSON payload. This module keeps the
+/// connection non-blocking, reconnects on a short backoff when Discord is not running,
+/// and updates the activity whenever the project, language, or logo asset changes.
+pub const DISCORD_DEFAULT_LOGO: str = "gruv_logo"
+pub const DISCORD_EDITOR_NAME: str = "Gruv"
+pub const DISCORD_CODING_HAND: str = "Coding by hand"
+pub const DISCORD_RETRY_MS: u64 = 5000u64
+
+pub struct DiscordClient {
+    priv fd_raw: i32 = -1i32
+    ready: bool = false
+    client_id: str = ""
+    last_details: str = ""
+    last_state: str = ""
+    last_logo: str = ""
+    next_attempt_ms: u64 = 0u64
+    nonce_seq: u64 = 0u64
+    in_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    in_start: u64 = 0u64
+    out_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    out_start: u64 = 0u64
+}
+
+@derive(Copy)
+priv enum IoStep {
+    Ok(u64),
+    Again,
+    Dead,
+}
+
+priv enum FrameStep {
+    Empty,
+    Frame { op: u32, payload: str },
+    Bad,
+}
+
+pub fn DiscordClient.new() -> DiscordClient {
+    DiscordClient {}
+}
+
+/// Whether `client_id` is a plausible Discord application id: non-empty ASCII digits.
+pub fn discord_valid_client_id(client_id: str) -> bool {
+    let trimmed = client_id.trim()
+    if trimmed.is_empty() { return false }
+    let bytes: [u8] = trimmed
+    for c in bytes {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// Effective Discord application id: the settings value, falling back to
+/// `GRUV_DISCORD_CLIENT_ID` when the setting is empty.
+pub fn discord_effective_client_id(a: App) -> str needs { std.sys.Env } {
+    let configured = a.settings.discord_client_id.trim()
+    if !configured.is_empty() { return configured.clone() }
+    if std.sys.Env.var("GRUV_DISCORD_CLIENT_ID") is .Some(env_id) {
+        let trimmed = env_id.trim()
+        if !trimmed.is_empty() { return trimmed.clone() }
+    }
+    ""
+}
+
+/// Effective Discord Rich Presence large-image asset key, defaulting to `gruv_logo`.
+pub fn discord_effective_logo(a: App) -> str {
+    let configured = a.settings.discord_logo_asset.trim()
+    if configured.is_empty() { return DISCORD_DEFAULT_LOGO }
+    configured.clone()
+}
+
+fn discord_truncate(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let cut = text.floor_char_boundary(max_bytes)
+    text[0..cut].clone()
+}
+
+/// Workspace/project name shown in the Discord activity card.
+pub fn discord_project_name(root: str) -> str {
+    if root.is_empty() { return "Workspace" }
+    let name = match (try std.path.file_name(root)) {
+        .Ok(value) => value,
+        .Err(_) => root.clone(),
+    }
+    if name.is_empty() || name == "/" || name == "." { return "Workspace" }
+    name
+}
+
+/// Human-readable name of the active buffer's language (including custom Prism languages).
+pub fn discord_current_language(a: App) -> str {
+    if a.buffers.is_empty() || a.active >= a.buffers.len() { return "Plain Text" }
+    let lid = a.buffers[a.active].lang_id.clone()
+    for i in 0..a.prism_langs.len() {
+        if a.prism_langs[i].id == lid && !a.prism_langs[i].name.is_empty() {
+            return a.prism_langs[i].name.clone()
+        }
+    }
+    lang_display_name(lid)
+}
+
+/// Primary activity line: "<project> · <language>" capped to Discord's 128-byte detail limit.
+pub fn discord_activity_details(a: App) -> str {
+    let project = discord_project_name(a.sidebar.root)
+    let language = discord_current_language(a)
+    discord_truncate("${project} · ${language}", 128u64)
+}
+
+/// Secondary activity line: the required "Coding by hand" status. The editor name is carried
+/// by the Discord application title and the large-image label (`Gruv`).
+pub fn discord_activity_state() -> str {
+    DISCORD_CODING_HAND
+}
+
+/// Opcode 0 handshake payload for a Discord application id.
+pub fn discord_handshake_payload(client_id: str) -> str {
+    "{\"v\":1,\"client_id\":${json_quote(client_id)}}"
+}
+
+/// Opcode 1 SET_ACTIVITY payload showing project/language, hand-coded state, editor name, and logo.
+pub fn discord_set_activity_payload(pid: u64, details: str, logo: str, nonce: str) -> str {
+    let state = discord_activity_state()
+    let activity = "{\"details\":${json_quote(details)},\"state\":${json_quote(state)},\"assets\":{\"large_image\":${json_quote(logo)},\"large_text\":${json_quote(DISCORD_EDITOR_NAME)}},\"instance\":true}"
+    "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":${pid},\"activity\":${activity}},\"nonce\":${json_quote(nonce)}}"
+}
+
+/// Opcode 1 SET_ACTIVITY payload that clears this process's activity.
+pub fn discord_clear_activity_payload(pid: u64, nonce: str) -> str {
+    "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":${pid},\"activity\":null},\"nonce\":${json_quote(nonce)}}"
+}
+
+fn discord_frame_bytes(opcode: u32, payload: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 8u64)
+    out.push_u32_le(opcode)
+    out.push_u32_le(payload.len.to_u32())
+    out.push_str(payload)
+    out
+}
+
+fn read_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1u64].to_u32() << 8u32) | (data[at + 2u64].to_u32() << 16u32) | (data[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn discord_ipc_paths() -> Vec<str> needs { std.sys.Env } {
+    let paths: Vec<str> = Vec.new<str>()
+    if std.sys.Env.var("GRUV_DISCORD_IPC_PATH") is .Some(override_path) {
+        let trimmed = override_path.trim()
+        if !trimmed.is_empty() {
+            paths.push(trimmed.clone())
+            return paths
+        }
+    }
+    let dirs: Vec<str> = Vec.new<str>()
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(xdg) {
+        if !xdg.is_empty() {
+            dirs.push(xdg.clone())
+            let apps = std.path.join(xdg, "app")
+            dirs.push(std.path.join(apps, "com.discordapp.Discord"))
+            dirs.push(std.path.join(apps, "com.discordapp.DiscordCanary"))
+            dirs.push(std.path.join(apps, "com.discordapp.DiscordPTB"))
+            dirs.push(std.path.join(xdg, "snap.discord"))
+            dirs.push(std.path.join(xdg, "snap.discord-canary"))
+        }
+    }
+    if std.sys.Env.var("TMPDIR") is .Some(v) {
+        if !v.is_empty() { dirs.push(v) }
+    }
+    if std.sys.Env.var("TMP") is .Some(v) {
+        if !v.is_empty() { dirs.push(v) }
+    }
+    if std.sys.Env.var("TEMP") is .Some(v) {
+        if !v.is_empty() { dirs.push(v) }
+    }
+    dirs.push("/tmp")
+    for dir in dirs {
+        for i in 0..10u64 {
+            paths.push(std.path.join(dir, "discord-ipc-${i}"))
+        }
+    }
+    paths
+}
+
+/// Reads from non-blocking raw descriptor without transferring ownership out of it.
+priv fn discord_recv_raw(raw: i32, mut buf: [u8]) -> IoStep needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let res: Result<u64, std.os.Errno> = try std.os.recv(fd, mut buf)
+    let _ = std.os.into_raw(move fd)
+    match res {
+        .Ok(n) => if n == 0u64 { .Dead } else { .Ok(n) },
+        .Err(e) => if e.code == std.os.EAGAIN { .Again } else { .Dead },
+    }
+}
+
+/// Writes to non-blocking raw descriptor without transferring ownership out of it.
+priv fn discord_send_raw(raw: i32, bytes: [u8]) -> IoStep needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let res: Result<u64, std.os.Errno> = try std.os.send(fd, bytes)
+    let _ = std.os.into_raw(move fd)
+    match res {
+        .Ok(n) => if n == 0u64 { .Dead } else { .Ok(n) },
+        .Err(e) => if e.code == std.os.EAGAIN { .Again } else { .Dead },
+    }
+}
+
+priv fn discord_connect_path(mut d: DiscordClient, path: str) -> bool needs { std.os.Libc } {
+    let res: Result<std.os.Fd, std.os.Errno> = try std.os.unix_connect_nonblocking(path)
+    match res {
+        .Ok(fd) => {
+            d.fd_raw = std.os.into_raw(move fd)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn discord_try_connect(mut d: DiscordClient) -> bool needs { std.os.Libc, std.sys.Env } {
+    if !(std.os.target() is .Linux | .MacOs) { return false }
+    let paths = discord_ipc_paths()
+    for path in paths {
+        if discord_connect_path(mut d, path) { return true }
+    }
+    false
+}
+
+priv fn discord_close_connection(mut d: DiscordClient) needs { std.os.Libc } {
+    if d.fd_raw >= 0i32 {
+        std.os.close_quiet(std.os.from_raw(d.fd_raw))
+        d.fd_raw = -1i32
+    }
+    d.ready = false
+    d.client_id = ""
+    d.last_details = ""
+    d.last_state = ""
+    d.last_logo = ""
+    d.in_buf.clear()
+    d.in_start = 0u64
+    d.out_buf.clear()
+    d.out_start = 0u64
+}
+
+priv fn discord_enqueue_frame(mut d: DiscordClient, opcode: u32, payload: str) {
+    d.out_buf.push_u32_le(opcode)
+    d.out_buf.push_u32_le(payload.len.to_u32())
+    d.out_buf.push_str(payload)
+}
+
+/// Sends as much of the queued outbound stream as the non-blocking socket accepts.
+priv fn discord_flush_outbox(mut d: DiscordClient) -> bool needs { std.os.Libc } {
+    if d.fd_raw < 0i32 { return true }
+    while d.out_start < d.out_buf.len() {
+        let step: IoStep = {
+            let data: [u8] = d.out_buf.view_of()
+            let tail: [u8] = data[d.out_start..data.len()]
+            discord_send_raw(d.fd_raw, tail)
+        }
+        match step {
+            .Ok(n) => d.out_start += n,
+            .Again => return true,
+            .Dead => return false,
+        }
+    }
+    if d.out_start > 0u64 {
+        d.out_buf.clear()
+        d.out_start = 0u64
+    }
+    true
+}
+
+priv fn discord_take_frame(mut d: DiscordClient) -> FrameStep {
+    let total_len = d.in_buf.len()
+    if d.in_start >= total_len { return FrameStep.Empty }
+    let op: u32 = 0u32
+    let payload: str = ""
+    let next: u64 = 0u64
+    let parsed = false
+    {
+        let data: [u8] = d.in_buf.view_of()
+        let avail = total_len - d.in_start
+        if avail < 8u64 {
+            return FrameStep.Empty
+        }
+        op = read_u32_le(data, d.in_start)
+        let plen = read_u32_le(data, d.in_start + 4u64)
+        if plen > 65536u32 { return FrameStep.Bad }
+        let need = 8u64 + plen.to_u64()
+        if avail < need {
+            return FrameStep.Empty
+        }
+        payload = std.text.from_utf8_slice(data[d.in_start + 8u64..d.in_start + need]) ?? ""
+        next = d.in_start + need
+        parsed = true
+    }
+    if !parsed { return FrameStep.Empty }
+    d.in_start = next
+    let remaining = d.in_buf.len()
+    if d.in_start >= remaining {
+        d.in_buf.clear()
+        d.in_start = 0u64
+    } else if d.in_start > 0u64 {
+        let fresh = {
+            let rest: [u8] = d.in_buf.view_of()[d.in_start..remaining]
+            let copy = std.bytes.Bytes.with_capacity(remaining - d.in_start + 16u64)
+            copy.push_bytes(rest)
+            copy
+        }
+        d.in_buf = move fresh
+        d.in_start = 0u64
+    }
+    FrameStep.Frame { op: op, payload: payload }
+}
+
+priv fn discord_payload_event(payload: str) -> str {
+    let bytes: [u8] = payload
+    let parsed: Option<str> = try {
+        let cursor = std.json.Cursor.new(bytes)
+        .Some(cursor.str_or("evt", "")?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match parsed {
+        .Some(evt) => evt,
+        .None => "",
+    }
+}
+
+/// Reads available bytes and handles incoming frames. Returns false when the socket
+/// closed, failed, or sent a malformed/close frame.
+priv fn discord_read_incoming(mut d: DiscordClient) -> bool needs { std.os.Libc } {
+    if d.fd_raw < 0i32 { return false }
+    let buf: [u8; 4096] = [0; 4096]
+    let alive = true
+    let spins = 0u64
+    let reading = true
+    while reading && spins < 64u64 {
+        spins += 1u64
+        match discord_recv_raw(d.fd_raw, mut buf) {
+            .Ok(n) => d.in_buf.push_bytes(buf[0..n]),
+            .Again => reading = false,
+            .Dead => {
+                alive = false
+                reading = false
+            },
+        }
+    }
+    if !alive { return false }
+    loop {
+        match discord_take_frame(mut d) {
+            .Empty => break,
+            .Bad => return false,
+            .Frame { op, payload } => {
+                if op == 2u32 {
+                    return false
+                } else if op == 1u32 {
+                    if discord_payload_event(payload) == "READY" { d.ready = true }
+                } else if op == 3u32 {
+                    discord_enqueue_frame(mut d, 4u32, payload)
+                }
+            },
+        }
+    }
+    true
+}
+
+priv fn discord_clear_and_close(mut d: DiscordClient, now_ms: u64) needs { std.os.Libc } {
+    if d.fd_raw >= 0i32 && d.ready {
+        d.nonce_seq += 1u64
+        let nonce = "${d.nonce_seq}"
+        let payload = discord_clear_activity_payload(std.os.current_pid().to_u64(), nonce)
+        d.out_buf.clear()
+        d.out_start = 0u64
+        discord_enqueue_frame(mut d, 1u32, payload)
+        let _ = discord_flush_outbox(mut d)
+    }
+    discord_close_connection(mut d)
+    d.next_attempt_ms = now_ms
+}
+
+/// Non-blocking status sync called from the editor loop. Connects or reconnects when
+/// enabled and configured, completes the handshake, sends activity changes immediately,
+/// answers pings with pongs, and clears/closes when disabled or invalidated.
+pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std.os.Libc, std.sys.Env } {
+    let now_ms = now_ns / 1_000_000u64
+    let client_id = discord_effective_client_id(a)
+    let enabled = a.settings.discord_enabled && discord_valid_client_id(client_id)
+    if !enabled {
+        if d.fd_raw >= 0i32 {
+            discord_clear_and_close(mut d, now_ms)
+        }
+        d.next_attempt_ms = 0u64
+        return
+    }
+    if d.fd_raw >= 0i32 && d.client_id != client_id {
+        discord_clear_and_close(mut d, now_ms)
+        d.next_attempt_ms = 0u64
+    }
+    if d.fd_raw < 0i32 {
+        if now_ms < d.next_attempt_ms { return }
+        if !discord_try_connect(mut d) {
+            d.next_attempt_ms = now_ms + DISCORD_RETRY_MS
+            return
+        }
+        d.client_id = client_id.clone()
+        d.ready = false
+        d.last_details = ""
+        d.last_state = ""
+        d.last_logo = ""
+        d.in_buf.clear()
+        d.in_start = 0u64
+        d.out_buf.clear()
+        d.out_start = 0u64
+        let handshake = discord_handshake_payload(client_id)
+        discord_enqueue_frame(mut d, 0u32, handshake)
+    }
+    if !discord_flush_outbox(mut d) {
+        discord_close_connection(mut d)
+        d.next_attempt_ms = now_ms + DISCORD_RETRY_MS
+        return
+    }
+    if !discord_read_incoming(mut d) {
+        discord_close_connection(mut d)
+        d.next_attempt_ms = now_ms + DISCORD_RETRY_MS
+        return
+    }
+    if d.ready && d.fd_raw >= 0i32 {
+        let details = discord_activity_details(a)
+        let state = discord_activity_state()
+        let logo = discord_effective_logo(a)
+        if details != d.last_details || state != d.last_state || logo != d.last_logo {
+            d.nonce_seq += 1u64
+            let nonce = "${d.nonce_seq}"
+            let payload = discord_set_activity_payload(std.os.current_pid().to_u64(), details, logo, nonce)
+            discord_enqueue_frame(mut d, 1u32, payload)
+            d.last_details = details
+            d.last_state = state
+            d.last_logo = logo
+        }
+    }
+    if !discord_flush_outbox(mut d) {
+        discord_close_connection(mut d)
+        d.next_attempt_ms = now_ms + DISCORD_RETRY_MS
+    }
+}
+
+/// Clears this process's activity and closes the IPC socket on editor exit.
+pub fn DiscordClient.shutdown(move d: DiscordClient) needs { std.os.Libc } {
+    let DiscordClient { fd_raw, ready, .. } = d
+    if fd_raw >= 0i32 {
+        if ready {
+            let payload = discord_clear_activity_payload(std.os.current_pid().to_u64(), "shutdown")
+            let frame = discord_frame_bytes(1u32, payload)
+            let _ = discord_send_raw(fd_raw, frame.view_of())
+        }
+        std.os.close_quiet(std.os.from_raw(fd_raw))
+    }
+}

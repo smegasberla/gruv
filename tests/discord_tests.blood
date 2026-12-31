@@ -1,0 +1,186 @@
+namespace gruv
+
+priv fn discord_test_frame(opcode: u32, payload: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 8u64)
+    out.push_u32_le(opcode)
+    out.push_u32_le(payload.len.to_u32())
+    out.push_str(payload)
+    out
+}
+
+priv fn discord_test_u32(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1u64].to_u32() << 8u32) | (data[at + 2u64].to_u32() << 16u32) | (data[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn discord_test_read_frame(fd: std.os.Fd) -> (u32, str) needs { std.os.Libc } fails { std.os.Errno } {
+    let buf: [u8; 4096] = [0; 4096]
+    let n: u64 = std.os.recv(fd, mut buf)?
+    assert n >= 8u64
+    let op = discord_test_u32(buf, 0u64)
+    let plen = discord_test_u32(buf, 4u64).to_u64()
+    assert n >= 8u64 + plen
+    let payload = std.text.from_utf8_slice(buf[8u64..8u64 + plen]) ?? ""
+    (op, payload)
+}
+
+test "discord activity describes project, language, editor, hand-coded state, and logo" {
+    provide { std.sys.Env.Test } {
+        let app = App.new("/tmp/gruv")
+        app.buffers.push(Buffer.new("/tmp/gruv/main.blood", "fn main() {}\n"))
+        app.active = 0u64
+
+        assert discord_valid_client_id("123456789012345678")
+        assert !discord_valid_client_id("")
+        assert !discord_valid_client_id("   ")
+        assert !discord_valid_client_id("123abc")
+        assert !discord_valid_client_id("12 34")
+        std.sys.Env.Test.unset("GRUV_DISCORD_CLIENT_ID")
+        assert discord_effective_client_id(app) == ""
+        std.sys.Env.Test.set("GRUV_DISCORD_CLIENT_ID", " 123456789012345678 ")
+        assert discord_effective_client_id(app) == "123456789012345678"
+        app.settings.discord_client_id = " 999 "
+        assert discord_effective_client_id(app) == "999"
+
+        assert discord_effective_logo(app) == "gruv_logo"
+        app.settings.discord_logo_asset = "  custom-logo "
+        assert discord_effective_logo(app) == "custom-logo"
+        app.settings.discord_logo_asset = "   "
+        assert discord_effective_logo(app) == "gruv_logo"
+
+        assert discord_project_name("/tmp/gruv") == "gruv"
+        assert discord_project_name("") == "Workspace"
+        assert discord_project_name("/") == "Workspace"
+        assert discord_project_name(".") == "Workspace"
+
+        assert discord_current_language(app) == "Blood"
+        assert discord_activity_details(app) == "gruv · Blood"
+        assert discord_activity_state() == "Coding by hand"
+        assert discord_activity_state() == DISCORD_CODING_HAND
+
+        app.buffers.push(Buffer.new("/tmp/gruv/notes.unknown", "hello\n"))
+        app.active = 1u64
+        assert discord_current_language(app) == "Plain Text"
+        assert discord_activity_details(app) == "gruv · Plain Text"
+
+        app.buffers.push(Buffer.new("/tmp/gruv/main.unknown", "x\n"))
+        app.buffers[2].lang_id = "lua_next"
+        app.prism_langs.push(PrismLanguage { id: "lua_next", name: "Lua Next" })
+        app.active = 2u64
+        assert discord_current_language(app) == "Lua Next"
+        assert discord_activity_details(app) == "gruv · Lua Next"
+
+        assert lang_display_name("cpp") == "C++"
+        assert lang_display_name("csharp") == "C#"
+        assert lang_display_name("docker") == "Dockerfile"
+        assert lang_display_name("unknown-custom") == "unknown-custom"
+
+        // Discord caps each activity text line at 128 bytes; cuts stay on UTF-8 boundaries.
+        let long_name = ""
+        for _ in 0..127 { long_name.push("a") }
+        long_name.push("é")
+        assert long_name.len == 129u64
+        let long_app = App.new("/tmp/${long_name}")
+        let details = discord_activity_details(long_app)
+        assert details.len == 127u64
+        assert details.len <= 128u64
+
+        let handshake = discord_handshake_payload("12345")
+        assert handshake.contains("\"v\":1")
+        assert handshake.contains("\"client_id\":\"12345\"")
+        let set_activity = discord_set_activity_payload(4242u64, "gruv · Blood", "gruv_logo", "7")
+        assert set_activity.contains("\"cmd\":\"SET_ACTIVITY\"")
+        assert set_activity.contains("\"pid\":4242")
+        assert set_activity.contains("\"details\":\"gruv · Blood\"")
+        assert set_activity.contains("\"state\":\"Coding by hand\"")
+        assert set_activity.contains("\"large_image\":\"gruv_logo\"")
+        assert set_activity.contains("\"large_text\":\"Gruv\"")
+        assert set_activity.contains("\"nonce\":\"7\"")
+        assert discord_clear_activity_payload(4242u64, "n1").contains("\"activity\":null")
+    }
+}
+
+test "discord IPC connects, handshakes, updates activity, answers pings, clears, and shuts down" {
+    if std.os.target_os() >= 2 { return }
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.os.Libc } {
+        let td = std.r#test.TempDir.with_prefix("gruv-discord")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let sock = std.path.join(td.path(), "discord-ipc-0")
+        let listener: std.os.Fd = std.os.unix_listen(sock, 4)?
+        defer std.os.close_quiet(move listener)
+        std.sys.Env.Test.set("GRUV_DISCORD_IPC_PATH", sock)
+        std.sys.Env.Test.unset("GRUV_DISCORD_CLIENT_ID")
+
+        let app = App.new("/tmp/gruv")
+        app.settings.discord_enabled = true
+        app.settings.discord_client_id = "123456789012345678"
+        app.settings.discord_logo_asset = "gruv_logo"
+        app.buffers.push(Buffer.new("/tmp/gruv/main.blood", "fn main() {}\n"))
+        app.active = 0u64
+        let client = DiscordClient.new()
+
+        // First tick connects and writes the opcode-0 handshake.
+        client.tick(app, 0u64)
+        let server: std.os.Fd = std.os.unix_accept(listener)?
+        defer std.os.close_quiet(move server)
+        let handshake = discord_test_read_frame(server)?
+        assert handshake.0 == 0u32
+        assert handshake.1.contains("\"v\":1")
+        assert handshake.1.contains("\"client_id\":\"123456789012345678\"")
+
+        // READY lets the client publish the activity card.
+        let ready = discord_test_frame(1u32, "{\"evt\":\"READY\"}")
+        std.os.send_all(server, ready.view_of())?
+        client.tick(app, 1_000_000u64)
+        let activity = discord_test_read_frame(server)?
+        assert activity.0 == 1u32
+        assert activity.1.contains("\"cmd\":\"SET_ACTIVITY\"")
+        assert activity.1.contains("\"details\":\"gruv · Blood\"")
+        assert activity.1.contains("\"state\":\"Coding by hand\"")
+        assert activity.1.contains("\"large_image\":\"gruv_logo\"")
+        assert activity.1.contains("\"large_text\":\"Gruv\"")
+
+        // Ping frames get a pong without resending unchanged activity.
+        let ping = discord_test_frame(3u32, "hello")
+        std.os.send_all(server, ping.view_of())?
+        client.tick(app, 2_000_000u64)
+        let pong = discord_test_read_frame(server)?
+        assert pong.0 == 4u32
+        assert pong.1 == "hello"
+
+        // Switching the active buffer updates the language part of details.
+        app.buffers.push(Buffer.new("/tmp/gruv/snake.py", "print(1)\n"))
+        app.active = 1u64
+        client.tick(app, 3_000_000u64)
+        let activity2 = discord_test_read_frame(server)?
+        assert activity2.0 == 1u32
+        assert activity2.1.contains("\"details\":\"gruv · Python\"")
+
+        // Disabling sends activity: null and closes the IPC socket.
+        app.settings.discord_enabled = false
+        client.tick(app, 4_000_000u64)
+        let clear = discord_test_read_frame(server)?
+        assert clear.0 == 1u32
+        assert clear.1.contains("\"activity\":null")
+        let close_buf: [u8; 8] = [0; 8]
+        assert std.os.recv(server, mut close_buf)? == 0u64
+
+        // Re-enabling reconnects; shutdown clears and closes gracefully.
+        app.settings.discord_enabled = true
+        client.tick(app, 5_000_000u64)
+        let server2: std.os.Fd = std.os.unix_accept(listener)?
+        defer std.os.close_quiet(move server2)
+        let handshake2 = discord_test_read_frame(server2)?
+        assert handshake2.0 == 0u32
+        std.os.send_all(server2, ready.view_of())?
+        client.tick(app, 6_000_000u64)
+        let activity3 = discord_test_read_frame(server2)?
+        assert activity3.0 == 1u32
+        assert activity3.1.contains("\"details\":\"gruv · Python\"")
+        client.shutdown()
+        let bye = discord_test_read_frame(server2)?
+        assert bye.0 == 1u32
+        assert bye.1.contains("\"activity\":null")
+        let close2_buf: [u8; 8] = [0; 8]
+        assert std.os.recv(server2, mut close2_buf)? == 0u64
+    }
+}

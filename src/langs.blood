@@ -173,6 +173,97 @@ pub fn lang_def_by_id(id: str) -> Option<LangDef> {
     Option<LangDef>.None
 }
 
+/// Human-readable display name for a canonical language id, used in status surfaces such as
+/// Discord Rich Presence. Unknown ids fall back to the id itself.
+pub fn lang_display_name(id: str) -> str {
+    if id == "blood" { return "Blood" }
+    if id == "rust" { return "Rust" }
+    if id == "python" { return "Python" }
+    if id == "typescript" { return "TypeScript" }
+    if id == "tsx" { return "TSX" }
+    if id == "javascript" { return "JavaScript" }
+    if id == "jsx" { return "JSX" }
+    if id == "c" { return "C" }
+    if id == "cpp" { return "C++" }
+    if id == "objc" { return "Objective-C" }
+    if id == "swift" { return "Swift" }
+    if id == "kotlin" { return "Kotlin" }
+    if id == "shell" { return "Shell" }
+    if id == "json" { return "JSON" }
+    if id == "sql" { return "SQL" }
+    if id == "yaml" { return "YAML" }
+    if id == "toml" { return "TOML" }
+    if id == "diff" { return "Diff" }
+    if id == "html" { return "HTML" }
+    if id == "xml" { return "XML" }
+    if id == "vue" { return "Vue" }
+    if id == "svelte" { return "Svelte" }
+    if id == "astro" { return "Astro" }
+    if id == "markdown" { return "Markdown" }
+    if id == "css" { return "CSS" }
+    if id == "scss" { return "SCSS" }
+    if id == "go" { return "Go" }
+    if id == "zig" { return "Zig" }
+    if id == "java" { return "Java" }
+    if id == "csharp" { return "C#" }
+    if id == "fsharp" { return "F#" }
+    if id == "scala" { return "Scala" }
+    if id == "dart" { return "Dart" }
+    if id == "d" { return "D" }
+    if id == "nim" { return "Nim" }
+    if id == "odin" { return "Odin" }
+    if id == "crystal" { return "Crystal" }
+    if id == "vlang" { return "V" }
+    if id == "pascal" { return "Pascal" }
+    if id == "fortran" { return "Fortran" }
+    if id == "ada" { return "Ada" }
+    if id == "asm" { return "Assembly" }
+    if id == "verilog" { return "Verilog" }
+    if id == "solidity" { return "Solidity" }
+    if id == "haskell" { return "Haskell" }
+    if id == "elm" { return "Elm" }
+    if id == "ocaml" { return "OCaml" }
+    if id == "reasonml" { return "ReasonML" }
+    if id == "rescript" { return "ReScript" }
+    if id == "elixir" { return "Elixir" }
+    if id == "erlang" { return "Erlang" }
+    if id == "clojure" { return "Clojure" }
+    if id == "lisp" { return "Common Lisp" }
+    if id == "scheme" { return "Scheme" }
+    if id == "racket" { return "Racket" }
+    if id == "purescript" { return "PureScript" }
+    if id == "ruby" { return "Ruby" }
+    if id == "php" { return "PHP" }
+    if id == "perl" { return "Perl" }
+    if id == "lua" { return "Lua" }
+    if id == "r" { return "R" }
+    if id == "julia" { return "Julia" }
+    if id == "tcl" { return "Tcl" }
+    if id == "gdscript" { return "GDScript" }
+    if id == "raku" { return "Raku" }
+    if id == "vhdl" { return "VHDL" }
+    if id == "nix" { return "Nix" }
+    if id == "terraform" { return "Terraform" }
+    if id == "docker" { return "Dockerfile" }
+    if id == "make" { return "Make" }
+    if id == "cmake" { return "CMake" }
+    if id == "ini" { return "INI" }
+    if id == "dotenv" { return "Dotenv" }
+    if id == "gitignore" { return "Git Ignore" }
+    if id == "protobuf" { return "Protobuf" }
+    if id == "graphql" { return "GraphQL" }
+    if id == "prisma" { return "Prisma" }
+    if id == "latex" { return "LaTeX" }
+    if id == "typst" { return "Typst" }
+    if id == "bazel" { return "Bazel" }
+    if id == "prism" { return "Prism" }
+    if id == "prismx" { return "PrismX" }
+    if id == "facet" { return "Facet" }
+    if id == "prism-manifest" { return "Prism Manifest" }
+    if id == "generic" { return "Plain Text" }
+    id.clone()
+}
+
 fn ext_for(path: str) -> str {
     match (try std.path.extension(path)) {
         .Ok(e) => ascii_lower_copy(e),
