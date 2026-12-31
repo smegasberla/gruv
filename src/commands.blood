@@ -18,6 +18,8 @@ pub fn command_catalog() -> Vec<CmdDef> {
     out.push(mk_cmd(16, "Code: Go to Definition", "LSP", "f12"))
     out.push(mk_cmd(25, "Terminal: Toggle Panel", "Terminal", "ctrl+t / ctrl+backtick"))
     out.push(mk_cmd(26, "Terminal: Restart Shell", "Terminal", "ctrl+shift+backtick"))
+    out.push(mk_cmd(29, "Terminal: Grow Panel", "Terminal", "ctrl+alt+down"))
+    out.push(mk_cmd(30, "Terminal: Shrink Panel", "Terminal", "ctrl+alt+up"))
     out.push(mk_cmd(27, "View: Show All Keybindings", "View", "f8"))
     out.push(mk_cmd(28, "App: Edit Keybindings", "App", "f9"))
     out.push(mk_cmd(1, "Sidebar: Focus File Explorer", "View", "ctrl+o"))
@@ -93,6 +95,8 @@ pub fn sync_command_theme_preview(mut a: App) {
 priv fn keybind_action_for_command(id: u64) -> str {
     if id == 25 { return "terminal_toggle" }
     if id == 26 { return "terminal_restart" }
+    if id == 29 { return "terminal_grow" }
+    if id == 30 { return "terminal_shrink" }
     if id == 27 { return "show_keybinds" }
     if id == 28 { return "edit_keybinds" }
     if id == 1 { return "sidebar_focus_toggle" }
@@ -183,6 +187,16 @@ pub fn App.run_command(mut a: App, id: u64) -> bool needs { std.sys.Fs } {
     if id == 24 { return a.request_quit() }
     if id == 25 { a.toggle_terminal(); return false }
     if id == 26 { a.restart_terminal(); return false }
+    if id == 29 {
+        let _ = a.adjust_terminal_height(2i64)
+        a.save_session()
+        return false
+    }
+    if id == 30 {
+        let _ = a.adjust_terminal_height(-2i64)
+        a.save_session()
+        return false
+    }
     if id == 27 { a.open_keybind_overlay(false); return false }
     if id == 28 { a.open_keybind_overlay(true); return false }
     if id == 1 { a.focus_sidebar(); return false }

@@ -29,6 +29,7 @@ test "session persists theme, open files, active buffer, cursor and sidebar stat
         app.sidebar.expanded.insert(sub.clone())
         app.toggle_sidebar_visible()
         assert !app.sidebar.visible
+        app.term_height = 18u64
         app.save_session()
         assert std.sys.Fs.exists(session_path)?
 
@@ -42,6 +43,7 @@ test "session persists theme, open files, active buffer, cursor and sidebar stat
         assert app2.palette.bg == terminal.hex_color(0x1A1B26)
         assert !app2.sidebar.visible
         assert app2.sidebar.expanded.contains(sub)
+        assert app2.term_height == 18u64
         assert app2.buffers.len() == 2
         assert app2.buffers[0].display_name() == "alpha.blood"
         assert app2.buffers[1].display_name() == "beta.txt"

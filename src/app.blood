@@ -122,6 +122,8 @@ pub struct App {
     pub diagnostics: Map<str, Vec<DiagEntry>> = Map.new()
     pub term_open: bool = false
     pub term_focus: bool = false
+    pub term_height: u64 = 0
+    pub term_resizing: bool = false
     pub term_started: bool = false
     pub term_spawn_req: bool = false
     pub term_restart_req: bool = false
@@ -138,11 +140,7 @@ pub fn App.new(root: str) -> App {
     App { sidebar: Sidebar.new(root), themes: builtin_themes(), palette: pal(), keybinds: default_keybinds() }
 }
 
-pub fn App.resize(mut a: App, cols: u64, rows: u64) {
-    if a.cols == cols && a.rows == rows { return }
-    a.cols = cols
-    a.rows = rows
-    a.sync_terminal_size()
+pub fn App.refit_code_view(mut a: App) {
     let vh = code_view_h(a)
     let k: u64 = 0
     while k < a.buffers.len() {
@@ -152,6 +150,14 @@ pub fn App.resize(mut a: App, cols: u64, rows: u64) {
     if !a.buffers.is_empty() && a.active < a.buffers.len() && !a.buffers[a.active].free_scroll {
         a.ensure_active_visible()
     }
+}
+
+pub fn App.resize(mut a: App, cols: u64, rows: u64) {
+    if a.cols == cols && a.rows == rows { return }
+    a.cols = cols
+    a.rows = rows
+    a.sync_terminal_size()
+    a.refit_code_view()
 }
 
 pub fn App.focus_sidebar(mut a: App) needs { std.sys.Fs } {
@@ -894,6 +900,16 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         a.restart_terminal()
         return false
     }
+    if keybind_matches(a, "terminal_grow", code, mods) {
+        let _ = a.adjust_terminal_height(2i64)
+        a.save_session()
+        return false
+    }
+    if keybind_matches(a, "terminal_shrink", code, mods) {
+        let _ = a.adjust_terminal_height(-2i64)
+        a.save_session()
+        return false
+    }
     if keybind_matches(a, "show_keybinds", code, mods) {
         a.open_keybind_overlay(false)
         return false
@@ -1585,6 +1601,19 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
         }
         return
     }
+    if a.term_resizing {
+        if kind == terminal.MOUSE_DRAG {
+            a.resize_terminal_to_row(y)
+            return
+        }
+        if kind == terminal.MOUSE_RELEASE {
+            a.term_resizing = false
+            a.save_session()
+            return
+        }
+        if kind != terminal.MOUSE_PRESS { return }
+        a.term_resizing = false
+    }
     let sw = effective_sidebar_w(a)
     let ex = editor_origin_x(a)
     let vh = std.num.max<u64>(1, code_view_h(a))
@@ -1726,6 +1755,12 @@ pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mo
                 }
             }
         }
+        return
+    }
+
+    if kind == terminal.MOUSE_PRESS && button == 0 && a.term_open && terminal_panel_h(a) > 0u64 && y == terminal_panel_top(a) && x >= ex {
+        a.term_resizing = true
+        a.mouse_dragging = false
         return
     }
 

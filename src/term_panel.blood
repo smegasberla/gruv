@@ -254,12 +254,61 @@ pub fn TermHost.dispose(move h: TermHost) needs { pty.PtySys, std.os.Libc } {
 // Panel geometry and App terminal state
 // ---------------------------------------------------------------------------
 
+pub fn terminal_panel_min_h() -> u64 {
+    6u64
+}
+
+pub fn terminal_panel_max_h(a: App) -> u64 {
+    let full = if a.rows > 3u64 { a.rows - 3u64 } else { 0u64 }
+    if full > 3u64 { full - 3u64 } else { 0u64 }
+}
+
 pub fn terminal_panel_h(a: App) -> u64 {
-    if !a.term_open || a.rows < 12u64 { return 0u64 }
-    let full = a.rows - 3u64
-    let avail = if full > 3u64 { full - 3u64 } else { 0u64 }
-    let max_h = std.num.min<u64>(avail, std.num.max<u64>(6u64, full / 3u64))
-    if max_h >= 6u64 { max_h } else { 0u64 }
+    if !a.term_open { return 0u64 }
+    let full = if a.rows > 3u64 { a.rows - 3u64 } else { 0u64 }
+    let avail = terminal_panel_max_h(a)
+    let min_h = terminal_panel_min_h()
+    if avail < min_h { return 0u64 }
+    let want = if a.term_height > 0u64 {
+        std.num.max<u64>(min_h, a.term_height)
+    } else {
+        std.num.max<u64>(min_h, full / 3u64)
+    }
+    std.num.min<u64>(avail, want)
+}
+
+pub fn terminal_panel_top(a: App) -> u64 {
+    if terminal_panel_h(a) == 0u64 { return 0u64 }
+    2u64 + code_view_h(a)
+}
+
+pub fn App.set_terminal_height(mut a: App, height: u64) {
+    let min_h = terminal_panel_min_h()
+    let max_h = terminal_panel_max_h(a)
+    if max_h < min_h { return }
+    let clamped = if height < min_h { min_h } else if height > max_h { max_h } else { height }
+    a.term_height = clamped
+    a.sync_terminal_size()
+    a.refresh_terminal_snapshot()
+    a.refit_code_view()
+}
+
+pub fn App.adjust_terminal_height(mut a: App, delta: i64) -> u64 {
+    if !a.term_open { a.toggle_terminal() }
+    let cur = terminal_panel_h(a)
+    if cur == 0u64 { return 0u64 }
+    let lo = terminal_panel_min_h().to_i64()
+    let hi = terminal_panel_max_h(a).to_i64()
+    let raw = cur.to_i64() + delta
+    let clamped = if raw < lo { lo } else if raw > hi { hi } else { raw }
+    a.set_terminal_height(clamped.to_u64())
+    terminal_panel_h(a)
+}
+
+pub fn App.resize_terminal_to_row(mut a: App, top_row: u64) {
+    let bottom = if a.rows >= 2u64 { a.rows - 2u64 } else { 0u64 }
+    let height = if top_row <= bottom { bottom - top_row + 1u64 } else { 1u64 }
+    a.set_terminal_height(height)
 }
 
 pub fn terminal_content_rows(a: App) -> u64 {
@@ -618,7 +667,7 @@ pub fn paint_terminal_panel(mut g: terminal.Grid, a: App, ex: u64, height: u64) 
     if pw < 2u64 { return }
     let p = a.palette.clone()
     let hbg = p.header_bg
-    let bcol = if a.term_focus { p.accent } else { p.border }
+    let bcol = if a.term_focus || a.term_resizing { p.accent } else { p.border }
 
     fill_bg(mut g, ex, top, pw, ph, p.bg)
     fill_bg(mut g, ex, top, pw, 1u64, hbg)
@@ -629,6 +678,7 @@ pub fn paint_terminal_panel(mut g: terminal.Grid, a: App, ex: u64, height: u64) 
     put_ch(mut g, g.cols - 1u64, top, "┐", sty(bcol, hbg))
     put_ch(mut g, ex, top + ph - 1u64, "└", sty(bcol, hbg))
     put_ch(mut g, g.cols - 1u64, top + ph - 1u64, "┘", sty(bcol, hbg))
+    put_ch(mut g, ex + 2u64, top, "↕", sty_bold(if a.term_resizing { p.accent } else { p.accent_soft }, hbg))
 
     let label: str = if a.term_title.len() > 0u64 {
         a.term_title.clone()
@@ -666,7 +716,9 @@ pub fn paint_terminal_panel(mut g: terminal.Grid, a: App, ex: u64, height: u64) 
     } else {
         "click or ${toggle_hint} focus"
     }
-    let _ = terminal.put_str_clipped(mut g, ex + 2u64, top, pw - 4u64, title, sty_bold(if a.term_focus { p.accent } else { p.fg_muted }, hbg))
+    put_ch(mut g, ex + 4u64, top, " ", sty(p.fg_muted, hbg))
+    let title_w = if pw > 7u64 { pw - 7u64 } else { 1u64 }
+    let _ = terminal.put_str_clipped(mut g, ex + 5u64, top, title_w, title, sty_bold(if a.term_focus { p.accent } else { p.fg_muted }, hbg))
     let hw = std.text.str_width(hint)
     if pw > hw + 8u64 {
         let _ = terminal.put_str_clipped(mut g, g.cols - hw - 2u64, top, hw + 2u64, hint, sty(p.fg_faint, hbg))

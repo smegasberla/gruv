@@ -4,10 +4,14 @@ test "keybind registry lists terminal commands, shortcuts, and keybind commands"
     let app = App.new("/tmp")
     assert keybind_hint(app, "terminal_toggle") == "ctrl+t / ctrl+backtick"
     assert keybind_hint(app, "terminal_restart") == "ctrl+shift+backtick"
+    assert keybind_hint(app, "terminal_grow") == "ctrl+alt+down"
+    assert keybind_hint(app, "terminal_shrink") == "ctrl+alt+up"
     assert keybind_hint(app, "terminal_leave") == "alt+e"
     assert keybind_matches(app, "terminal_toggle", 't', terminal.MOD_CTRL)
     assert keybind_matches(app, "terminal_toggle", '`', terminal.MOD_CTRL)
     assert keybind_matches(app, "terminal_restart", '`', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+    assert keybind_matches(app, "terminal_grow", terminal.KEY_DOWN, terminal.MOD_CTRL | terminal.MOD_ALT)
+    assert keybind_matches(app, "terminal_shrink", terminal.KEY_UP, terminal.MOD_CTRL | terminal.MOD_ALT)
     assert !keybind_matches(app, "terminal_toggle", 't', 0)
 
     let catalog = command_catalog()
@@ -15,14 +19,20 @@ test "keybind registry lists terminal commands, shortcuts, and keybind commands"
     let has26 = false
     let has27 = false
     let has28 = false
+    let has29 = false
+    let has30 = false
     for c in catalog {
         if c.id == 25 { has25 = true }
         if c.id == 26 { has26 = true }
         if c.id == 27 { has27 = true }
         if c.id == 28 { has28 = true }
+        if c.id == 29 { has29 = true }
+        if c.id == 30 { has30 = true }
     }
-    assert has25 && has26 && has27 && has28
+    assert has25 && has26 && has27 && has28 && has29 && has30
     assert keybind_index_by_id(app, "terminal.toggle_ctrl_t") >= 0
+    assert keybind_index_by_id(app, "terminal.grow") >= 0
+    assert keybind_index_by_id(app, "terminal.shrink") >= 0
     assert keybind_index_by_id(app, "keybinds.show") >= 0
     assert keybind_index_by_id(app, "keybinds.edit") >= 0
 }
@@ -166,6 +176,58 @@ test "ctrl+t and ctrl+backtick toggle the terminal panel even while terminal foc
 
         let _ = app.handle_key('`', terminal.MOD_CTRL | terminal.MOD_SHIFT, terminal.KEY_PRESS)
         assert app.term_open && app.term_focus && app.term_restart_req
+    }
+}
+
+test "terminal grow and shrink shortcuts and palette commands resize the panel" {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
+        let app = App.new("/tmp")
+        app.resize(120u64, 40u64)
+        // Starting from closed, grow opens the terminal and applies the adjustment.
+        let _ = app.handle_key(terminal.KEY_DOWN, terminal.MOD_CTRL | terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert app.term_open && app.term_focus
+        assert terminal_panel_h(app) == 14u64
+        let _ = app.handle_key(terminal.KEY_UP, terminal.MOD_CTRL | terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert terminal_panel_h(app) == 12u64
+        let _ = app.handle_key(terminal.KEY_UP, terminal.MOD_CTRL | terminal.MOD_ALT, terminal.KEY_PRESS)
+        assert terminal_panel_h(app) == 10u64
+        assert app.term_focus
+
+        app.open_command_palette()
+        app.cmd_query = "grow panel"
+        app.cmd_refresh()
+        let grow_idx: i64 = -1
+        let i: u64 = 0
+        while i < app.cmd_items.len() {
+            if app.cmd_items[i].id == 29 { grow_idx = i.to_i64(); break }
+            i += 1
+        }
+        assert grow_idx >= 0
+        assert app.cmd_items[grow_idx.to_u64()].hint.contains("ctrl+alt+down")
+        app.cmd_sel = grow_idx.to_u64()
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open && terminal_panel_h(app) == 12u64
+
+        app.open_command_palette()
+        app.cmd_query = "shrink panel"
+        app.cmd_refresh()
+        let shrink_idx: i64 = -1
+        let j: u64 = 0
+        while j < app.cmd_items.len() {
+            if app.cmd_items[j].id == 30 { shrink_idx = j.to_i64(); break }
+            j += 1
+        }
+        assert shrink_idx >= 0
+        assert app.cmd_items[shrink_idx.to_u64()].hint.contains("ctrl+alt+up")
+        app.cmd_sel = shrink_idx.to_u64()
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert !app.cmd_open && terminal_panel_h(app) == 10u64
+
+        // Repeated shrink stops at the minimum panel height.
+        for _ in 0..5 {
+            let _ = app.handle_key(terminal.KEY_UP, terminal.MOD_CTRL | terminal.MOD_ALT, terminal.KEY_PRESS)
+        }
+        assert terminal_panel_h(app) == terminal_panel_min_h()
     }
 }
 

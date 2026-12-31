@@ -59,6 +59,8 @@ pub fn default_keybinds() -> Vec<KeybindEntry> {
     out.push(mk_keybind(KeybindSeed { id: "terminal.toggle_ctrl_t", action: "terminal_toggle", title: "Terminal: Toggle Panel (Ctrl+T)", group: "Terminal", chord: "ctrl+t" }))
     out.push(mk_keybind(KeybindSeed { id: "terminal.toggle_backtick", action: "terminal_toggle", title: "Terminal: Toggle Panel (Ctrl+Backtick)", group: "Terminal", chord: "ctrl+backtick" }))
     out.push(mk_keybind(KeybindSeed { id: "terminal.restart", action: "terminal_restart", title: "Terminal: Restart Shell", group: "Terminal", chord: "ctrl+shift+backtick" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.grow", action: "terminal_grow", title: "Terminal: Grow Panel", group: "Terminal", chord: "ctrl+alt+down" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.shrink", action: "terminal_shrink", title: "Terminal: Shrink Panel", group: "Terminal", chord: "ctrl+alt+up" }))
     out.push(mk_keybind(KeybindSeed { id: "terminal.leave", action: "terminal_leave", title: "Terminal: Return to Code", group: "Terminal", chord: "alt+e" }))
     out.push(mk_keybind(KeybindSeed { id: "terminal.paste", action: "terminal_paste", title: "Terminal: Paste Clipboard", group: "Terminal", chord: "ctrl+shift+v" }))
     out.push(mk_keybind(KeybindSeed { id: "sidebar.focus_ctrl_o", action: "sidebar_focus_toggle", title: "View: Toggle Sidebar Focus (Ctrl+O)", group: "View", chord: "ctrl+o" }))
