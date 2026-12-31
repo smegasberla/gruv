@@ -1694,6 +1694,14 @@ fn handle_feature_response(mut l: LspClient, idx: u64, kind: str, req_path: str,
     false
 }
 
+priv fn session_ready_status(l: LspClient, idx: u64) -> str {
+    let sn = l.metas[idx].server_name.clone()
+    if sn.is_empty() {
+        return "lsp: ${l.metas[idx].key} ready"
+    }
+    "lsp: ${l.metas[idx].key} ready · ${sn} ${l.metas[idx].server_version}"
+}
+
 fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool needs { std.sys.Fs } fails { std.json.Bad } {
     let bb: [u8] = body_s
     let c = std.json.Cursor.new(bb)
@@ -1790,12 +1798,7 @@ fn handle_lsp_body(mut l: LspClient, idx: u64, body_s: str, mut a: App) -> bool 
         }
         a.lsp_comp_triggers = l.metas[idx].comp_triggers.clone()
         send_note(mut l, idx, "initialized", "{}")
-        let sn = l.metas[idx].server_name.clone()
-        if sn.is_empty() {
-            a.lsp_status = "lsp: ${l.metas[idx].key} ready"
-        } else {
-            a.lsp_status = "lsp: ${l.metas[idx].key} ready · ${sn} ${l.metas[idx].server_version}"
-        }
+        a.lsp_status = session_ready_status(l, idx)
         let enc = l.metas[idx].sem_encoding.clone()
         sync_session_docs(mut l, idx, a)
         if l.comp_after_init {
@@ -2381,6 +2384,19 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
     let sidx = find_session_for_key(l, spec.key)
     if sidx >= 0 { sync_session_docs(mut l, sidx.to_u64(), a) }
     let su = if sidx >= 0 { sidx.to_u64() } else { 0u64 }
+    if sidx >= 0 {
+        if l.metas[su].initialized {
+            a.lsp_status = session_ready_status(l, su)
+        } else {
+            a.lsp_status = "lsp: starting ${spec.key}"
+        }
+    } else if spec.key.is_empty() || spec.program.is_empty() {
+        a.lsp_status = ""
+    } else if l.dead_keys.contains(spec.key) {
+        a.lsp_status = "lsp: ${spec.key} exited (fallback: local IntelliSense)"
+    } else {
+        a.lsp_status = "lsp: starting ${spec.key}"
+    }
     let sess_ready = sidx >= 0 && l.metas[su].initialized
     if sidx >= 0 {
         maybe_request_semantic_tokens(mut l, su, a)

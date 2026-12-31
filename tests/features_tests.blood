@@ -244,6 +244,53 @@ test "real clangd LSP handshake didOpen diagnostics completion and hover" {
     }
 }
 
+test "switching active buffers restores the active language's LSP ready status" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if find_lsp_binary("clangd").is_empty() || find_lsp_binary("vscode-markdown-language-server").is_empty() { return }
+        let tmp = std.r#test.TempDir.with_prefix("gruv-lsp-switch")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let root = tmp.path()
+        let cpath = std.path.join(root, "main.c")
+        let mpath = std.path.join(root, "notes.md")
+        std.sys.Fs.write(cpath, std.bytes.of_str("int value(void) { return 1; }\n"))?
+        std.sys.Fs.write(mpath, std.bytes.of_str("# Notes\n"))?
+
+        let app = App.new(root)
+        app.cols = 140
+        app.rows = 40
+        let lsp = LspClient.new()
+        assert app.open_path(cpath)
+        let t0 = std.perf.now_ns()
+        while std.perf.now_ns() - t0 < 12000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.lsp_status.contains("clangd") && app.lsp_status.contains("ready") { break }
+        }
+        assert app.lsp_status.contains("clangd") && app.lsp_status.contains("ready")
+
+        assert app.open_path(mpath)
+        let t1 = std.perf.now_ns()
+        while std.perf.now_ns() - t1 < 12000000000u64 {
+            let _ = lsp.tick(mut app)
+            spin_ns(25000000u64)
+            if app.lsp_status.contains("markdown") && app.lsp_status.contains("ready") { break }
+        }
+        assert app.lsp_status.contains("markdown") && app.lsp_status.contains("ready")
+
+        // Switching back to an already-initialized server must replace the stale status.
+        assert app.open_path(cpath)
+        let _ = lsp.tick(mut app)
+        assert app.lsp_status.contains("clangd") && app.lsp_status.contains("ready")
+        assert !app.lsp_status.contains("markdown")
+
+        assert app.open_path(mpath)
+        let _ = lsp.tick(mut app)
+        assert app.lsp_status.contains("markdown") && app.lsp_status.contains("ready")
+
+        LspClient.shutdown(move lsp)
+    }
+}
+
 test "real Prism LSP supplies live semantic tokens to the Prism fallback highlighter" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         if find_lsp_binary("prism").is_empty() { return }

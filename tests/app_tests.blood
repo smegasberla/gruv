@@ -153,6 +153,55 @@ test "startup never synthesizes untitled buffers" {
     }
 }
 
+test "opening and sidebar edits keep sidebar selection on the active file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-select")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path()
+        let a = std.path.join(root, "a.txt")
+        let b = std.path.join(root, "b.txt")
+        std.sys.write_text(a, "alpha\n")?
+        std.sys.write_text(b, "beta\n")?
+
+        let app = App.new(root)
+        app.sidebar.rebuild()
+        app.cols = 120
+        app.rows = 36
+        assert app.open_path(a)
+        assert app.sidebar.selected_path() == .Some(a.clone())
+        assert app.open_path(b)
+        assert app.sidebar.selected_path() == .Some(b.clone())
+        assert app.open_path(a)
+        assert app.sidebar.selected_path() == .Some(a.clone())
+
+        app.focus_sidebar()
+        app.start_new_file_prompt()
+        for ch in "created.txt".chars() {
+            let _ = send_key(mut app, ch, 0)
+        }
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        let created = std.path.join(root, "created.txt")
+        assert std.sys.Fs.exists(created)?
+        assert app.sidebar.selected_path() == .Some(created.clone())
+        assert app.buffers[app.active].path == created
+
+        app.focus_sidebar()
+        let _ = send_key(mut app, fkey(4), 0)
+        for _ in 0..3 {
+            let _ = send_key(mut app, terminal.KEY_BACKSPACE, 0)
+        }
+        for ch in "md".chars() {
+            let _ = send_key(mut app, ch, 0)
+        }
+        let _ = send_key(mut app, terminal.KEY_ENTER, 0)
+        let renamed = std.path.join(root, "created.md")
+        assert std.sys.Fs.exists(renamed)?
+        assert !std.sys.Fs.exists(created)?
+        assert app.sidebar.selected_path() == .Some(renamed.clone())
+        assert app.buffers[app.active].path == renamed
+    }
+}
+
 test "Thumb Layer widen shrink change delete yank paste" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
         let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }

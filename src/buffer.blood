@@ -239,6 +239,17 @@ pub enum VertDir {
     Down,
 }
 
+priv const EDIT_KIND_OTHER: u8 = 0u8
+priv const EDIT_KIND_TYPING: u8 = 1u8
+priv const EDIT_KIND_DELETE: u8 = 2u8
+
+@derive(Copy)
+priv struct EditGroup {
+    priv count: u64 = 1u64,
+    priv kind: u8 = EDIT_KIND_OTHER,
+    priv edge: u64 = 0u64,
+}
+
 pub struct Buffer {
     pub path: str
     pub lang_hint: str
@@ -267,6 +278,9 @@ pub struct Buffer {
     pub sem_tokens: Vec<SemanticToken> = []
     pub disk_stamp: FileStamp = FileStamp {}
     pub conflict_stamp: FileStamp = FileStamp {}
+    priv undo_groups: Vec<EditGroup> = []
+    priv redo_groups: Vec<EditGroup> = []
+    priv coalesce_edits: bool = false
 }
 
 pub fn Buffer.new(path: str, text: str) -> Buffer {
@@ -320,6 +334,7 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
     b.saved_text = b.doc.to_str()
     b.dirty_rev = b.doc.rev()
     b.dirty_cache = false
+    b.coalesce_edits = false
 }
 
 priv fn pos_line_col(b: Buffer, pos: u64) -> (u64, u64) {
@@ -367,6 +382,9 @@ pub fn Buffer.reload_text(mut b: Buffer, new_text: str, stamp: FileStamp) {
     b.dirty_cache = false
     b.disk_stamp = stamp
     b.conflict_stamp = FileStamp {}
+    b.undo_groups.clear()
+    b.redo_groups.clear()
+    b.coalesce_edits = false
 }
 
 pub fn Buffer.line_count(b: Buffer) -> u64 { b.doc.line_count() }
@@ -459,16 +477,97 @@ pub fn Buffer.ensure_checkpoints(mut b: Buffer, upto_line: u64) {
     }
 }
 
+priv fn is_single_grapheme(text: str) -> bool {
+    if text.len() == 0 || text.contains("\n") || text.contains("\r") { return false }
+    ui.doc.boundary(text, 1, .After) == text.len()
+}
+
+priv fn Buffer.trim_undo_groups(mut b: Buffer) {
+    let total: u64 = 0
+    for g in b.undo_groups { total += g.count }
+    let doc_len = b.doc.undo_len()
+    if total <= doc_len { return }
+    let excess = total - doc_len
+    while excess > 0 && b.undo_groups.len() > 0 {
+        let first_count = b.undo_groups[0].count
+        if first_count <= excess {
+            excess -= first_count
+            let _ = b.undo_groups.try_remove(0)
+        } else {
+            b.undo_groups[0].count = first_count - excess
+            excess = 0
+        }
+    }
+}
+
+priv fn Buffer.trim_redo_groups(mut b: Buffer) {
+    let total: u64 = 0
+    for g in b.redo_groups { total += g.count }
+    let doc_len = b.doc.redo_len()
+    if total <= doc_len { return }
+    let excess = total - doc_len
+    while excess > 0 && b.redo_groups.len() > 0 {
+        let first_count = b.redo_groups[0].count
+        if first_count <= excess {
+            excess -= first_count
+            let _ = b.redo_groups.try_remove(0)
+        } else {
+            b.redo_groups[0].count = first_count - excess
+            excess = 0
+        }
+    }
+}
+
+priv fn Buffer.note_history_edit(mut b: Buffer, delta: ui.doc.EditDelta, kind: u8) {
+    b.redo_groups.clear()
+    let merged = false
+    if kind != EDIT_KIND_OTHER && b.coalesce_edits && b.undo_groups.len() > 0 {
+        let li = b.undo_groups.len() - 1
+        let last = b.undo_groups[li]
+        if last.kind == kind {
+            if kind == EDIT_KIND_TYPING && delta.at == last.edge {
+                b.undo_groups[li].count = last.count + 1
+                b.undo_groups[li].edge = delta.at + delta.inserted_len
+                merged = true
+            } else if kind == EDIT_KIND_DELETE && (delta.at + delta.deleted_len == last.edge || delta.at == last.edge) {
+                b.undo_groups[li].count = last.count + 1
+                b.undo_groups[li].edge = delta.at
+                merged = true
+            }
+        }
+    }
+    if !merged {
+        let edge = if kind == EDIT_KIND_TYPING { delta.at + delta.inserted_len } else { delta.at }
+        b.undo_groups.push(EditGroup { count: 1, kind, edge })
+    }
+    b.coalesce_edits = true
+    b.trim_undo_groups()
+}
+
+pub fn Buffer.note_atomic_edit(mut b: Buffer, delta: ui.doc.EditDelta) {
+    b.note_history_edit(delta, EDIT_KIND_OTHER)
+}
+
 pub fn Buffer.replace_selection(mut b: Buffer, ins: str) -> bool {
     b.sel_stack.clear()
     b.sync_lines()
     let s = ui.doc.Selection { anchor: b.anchor, caret: b.caret }
     let start = if s.anchor < s.caret { s.anchor } else { s.caret }
+    let end = if s.anchor > s.caret { s.anchor } else { s.caret }
+    let kind: u8 = EDIT_KIND_OTHER
+    if start == end && ins.len() > 0 {
+        if is_single_grapheme(ins) { kind = EDIT_KIND_TYPING }
+    } else if start < end && ins.len() == 0 {
+        let text_before = b.doc.text()
+        let removed = text_before[start..end]
+        if is_single_grapheme(removed) { kind = EDIT_KIND_DELETE }
+    }
     let line_before = b.line_of(start)
     let rev = b.doc.rev()
     match b.doc.apply(rev, ui.doc.Edit.Replace { selection: s, text: ins.clone() }) {
         .Some(delta) => {
             let new_pos = start + delta.inserted_len
+            b.note_history_edit(delta, kind)
             b.remap_sem_tokens_after_edit(delta)
             b.dirty_from = line_before
             b.caret = new_pos
@@ -537,35 +636,73 @@ pub fn Buffer.delete_forward(mut b: Buffer) -> bool {
 pub fn Buffer.undo(mut b: Buffer) -> bool {
     b.sync_lines()
     b.dirty_from = 0
-    let rev = b.doc.rev()
-    match b.doc.apply(rev, ui.doc.Edit.Undo) {
-        .Some(delta) => {
-            b.remap_sem_tokens_after_edit(delta)
-            b.caret = std.num.min<u64>(delta.at + delta.inserted_len, b.doc.len())
-            b.anchor = b.caret
-            b.sync_lines()
-            b.keep_goal = false
-            true
-        },
-        .None => false,
+    b.coalesce_edits = false
+    b.trim_undo_groups()
+    let group = match b.undo_groups.try_pop() {
+        .Some(g) => g,
+        .None => return false,
     }
+    let done: u64 = 0
+    while done < group.count {
+        let rev = b.doc.rev()
+        match b.doc.apply(rev, ui.doc.Edit.Undo) {
+            .Some(delta) => {
+                b.remap_sem_tokens_after_edit(delta)
+                b.caret = std.num.min<u64>(delta.at + delta.inserted_len, b.doc.len())
+                b.anchor = b.caret
+                b.sync_lines()
+                b.keep_goal = false
+                done += 1
+            },
+            .None => break,
+        }
+    }
+    if done == 0 {
+        b.undo_groups.push(group)
+        return false
+    }
+    if done < group.count {
+        b.undo_groups.push(EditGroup { count: group.count - done, kind: group.kind, edge: group.edge })
+    }
+    b.redo_groups.push(EditGroup { count: done, kind: group.kind, edge: group.edge })
+    b.trim_redo_groups()
+    true
 }
 
 pub fn Buffer.redo(mut b: Buffer) -> bool {
     b.sync_lines()
     b.dirty_from = 0
-    let rev = b.doc.rev()
-    match b.doc.apply(rev, ui.doc.Edit.Redo) {
-        .Some(delta) => {
-            b.remap_sem_tokens_after_edit(delta)
-            b.caret = std.num.min<u64>(delta.at + delta.inserted_len, b.doc.len())
-            b.anchor = b.caret
-            b.sync_lines()
-            b.keep_goal = false
-            true
-        },
-        .None => false,
+    b.coalesce_edits = false
+    b.trim_redo_groups()
+    let group = match b.redo_groups.try_pop() {
+        .Some(g) => g,
+        .None => return false,
     }
+    let done: u64 = 0
+    while done < group.count {
+        let rev = b.doc.rev()
+        match b.doc.apply(rev, ui.doc.Edit.Redo) {
+            .Some(delta) => {
+                b.remap_sem_tokens_after_edit(delta)
+                b.caret = std.num.min<u64>(delta.at + delta.inserted_len, b.doc.len())
+                b.anchor = b.caret
+                b.sync_lines()
+                b.keep_goal = false
+                done += 1
+            },
+            .None => break,
+        }
+    }
+    if done == 0 {
+        b.redo_groups.push(group)
+        return false
+    }
+    if done < group.count {
+        b.redo_groups.push(EditGroup { count: group.count - done, kind: group.kind, edge: group.edge })
+    }
+    b.undo_groups.push(EditGroup { count: done, kind: group.kind, edge: group.edge })
+    b.trim_undo_groups()
+    true
 }
 
 pub fn Buffer.set_caret(mut b: Buffer, pos: u64, extend: bool) {

@@ -3,7 +3,7 @@ namespace gruv
 pub fn main() -> u8 {
     provide {
         std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live,
-        std.sys.SystemEnv, terminal.HostSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup,
+        std.sys.SystemEnv, terminal.HostSys, pty.PtySys, DiscordWinSys, std.os.Libc, std.os.ExitCleanup,
     } {
         std.sys.Process.ignore_sigpipe()
         run_gruv()
@@ -17,7 +17,7 @@ priv fn flush_system_clipboard(mut host: terminal.Host, app: App) needs { termin
     let _ = host.write(frame)
 }
 
-pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup } {
+pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, pty.PtySys, DiscordWinSys, std.os.Libc, std.os.ExitCleanup } {
     let root = std.path.resolve(".") catch { std.sys.IoError { .. } => "." }
     let args: Vec<str> = std.os.args()
     match parse_args(args) {
@@ -39,7 +39,7 @@ pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.
     }
 }
 
-priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup } {
+priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, terminal.HostSys, pty.PtySys, DiscordWinSys, std.os.Libc, std.os.ExitCleanup } {
     let app = App.new(root)
     app.sidebar.rebuild()
     app.load_custom_themes_at_start()

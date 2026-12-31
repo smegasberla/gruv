@@ -250,6 +250,17 @@ pub fn App.reveal_in_sidebar(mut a: App, path: str) needs { std.sys.Fs } {
     if a.sidebar.visible { a.sidebar.rebuild() }
 }
 
+priv fn select_sidebar_path(mut a: App, path: str) {
+    let i: u64 = 0
+    while i < a.sidebar.rows.len() {
+        if a.sidebar.rows[i].path == path {
+            a.sidebar.sel = i
+            return
+        }
+        i += 1
+    }
+}
+
 pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     let abs = std.path.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
     let i: u64 = 0
@@ -261,6 +272,8 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
             a.status = ""
             a.close_armed = false
             a.ensure_active_visible()
+            a.reveal_in_sidebar(abs)
+            select_sidebar_path(mut a, abs)
             a.save_session()
             return true
         }
@@ -315,6 +328,7 @@ pub fn App.open_path(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     a.close_armed = false
     a.ensure_active_visible()
     a.reveal_in_sidebar(abs)
+    select_sidebar_path(mut a, abs)
     a.save_session()
     true
 }
@@ -818,6 +832,7 @@ priv fn commit_side_prompt(mut a: App) needs { std.sys.Fs } {
             }
         }
         a.sidebar.rebuild()
+        select_sidebar_path(mut a, newp)
         a.status = "renamed to ${name}"
         a.save_session()
     }

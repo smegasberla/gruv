@@ -23,6 +23,16 @@ priv fn discord_test_read_frame(fd: std.os.Fd) -> (u32, str) needs { std.os.Libc
     (op, payload)
 }
 
+test "discord Windows IPC uses named-pipe candidates and honors an explicit override" {
+    let pipes = discord_windows_ipc_paths("")
+    assert pipes.len() == 10u64
+    assert pipes[0] == "\\\\.\\pipe\\discord-ipc-0"
+    assert pipes[9] == "\\\\.\\pipe\\discord-ipc-9"
+    let custom = discord_windows_ipc_paths("  \\\\.\\pipe\\my-discord  ")
+    assert custom.len() == 1u64
+    assert custom[0] == "\\\\.\\pipe\\my-discord"
+}
+
 test "discord activity describes project, language, editor, hand-coded state, and logo" {
     provide { std.sys.Env.Test } {
         let app = App.new("/tmp/gruv")
@@ -196,7 +206,7 @@ test "gruv discord prints onboarding guide, status, and installs the logo" {
 
 test "discord IPC connects, handshakes, updates activity, answers pings, clears, and shuts down" {
     if std.os.target_os() >= 2 { return }
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.os.Libc } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, DiscordWinSys, std.os.Libc } {
         let td = std.r#test.TempDir.with_prefix("gruv-discord")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let sock = std.path.join(td.path(), "discord-ipc-0")

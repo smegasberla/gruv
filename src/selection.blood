@@ -252,6 +252,7 @@ pub fn Buffer.replace_span(mut b: Buffer, s: u64, e: u64, ins: str, sel_s: u64, 
     let sel = ui.doc.Selection { anchor: s, caret: e }
     match b.doc.apply(b.doc.rev(), ui.doc.Edit.Replace { selection: sel, text: ins.clone() }) {
         .Some(delta) => {
+            b.note_atomic_edit(delta)
             b.remap_sem_tokens_after_edit(delta)
             b.dirty_from = before_line
             b.anchor = sel_s

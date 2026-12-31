@@ -16,6 +16,48 @@ test "buffer inserts, moves by grapheme, and undoes one group" {
     assert b.doc.to_str() == "hello there world\nsecond line\n"
 }
 
+test "typing run coalesces into one undo and redo step" {
+    let b = Buffer.new("type.txt", "")
+    for ch in ["h", "e", "l", "l", "o"] {
+        assert b.insert_text(ch)
+    }
+    assert b.doc.to_str() == "hello"
+    assert b.caret == 5
+    assert b.undo()
+    assert b.doc.to_str() == ""
+    assert b.caret == 0
+    assert b.redo()
+    assert b.doc.to_str() == "hello"
+    assert b.caret == 5
+
+    // Saving ends the current typing group so subsequent undo only removes new text.
+    b.mark_saved()
+    assert b.insert_text("!")
+    assert b.insert_text("?")
+    assert b.undo()
+    assert b.doc.to_str() == "hello"
+    assert !b.is_dirty()
+}
+
+test "backspace run groups separately from prior typing" {
+    let b = Buffer.new("type.txt", "")
+    for ch in ["a", "b", "c"] {
+        assert b.insert_text(ch)
+    }
+    assert b.backspace()
+    assert b.backspace()
+    assert b.doc.to_str() == "a"
+    assert b.undo()
+    assert b.doc.to_str() == "abc"
+    assert b.caret == 3
+    assert b.undo()
+    assert b.doc.to_str() == ""
+    assert b.redo()
+    assert b.doc.to_str() == "abc"
+    assert b.redo()
+    assert b.doc.to_str() == "a"
+}
+
 test "buffer handles utf8 boundaries and selection" {
     let b = Buffer.new("u.blood", "aé🦀b")
     b.set_caret(0, false)

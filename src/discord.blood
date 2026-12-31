@@ -2,11 +2,12 @@ namespace gruv
 
 /// Local Discord Rich Presence client for the editor's status card.
 ///
-/// Discord advertises Rich Presence over a local IPC stream (Unix-domain socket
-/// `discord-ipc-{0..9}` on Linux/macOS). Activity updates are framed as a little-endian
-/// 32-bit opcode + 32-bit payload length + UTF-8 JSON payload. This module keeps the
-/// connection non-blocking, reconnects on a short backoff when Discord is not running,
-/// and updates the activity whenever the project, language, or logo asset changes.
+/// Discord advertises Rich Presence over a local IPC stream: Unix-domain sockets
+/// `discord-ipc-{0..9}` on Linux/macOS and named pipes `\\.\pipe\discord-ipc-{0..9}` on
+/// Windows. Activity updates are framed as a little-endian 32-bit opcode + 32-bit payload
+/// length + UTF-8 JSON payload. This module keeps the connection non-blocking on both
+/// transports, reconnects on a short backoff when Discord is not running, and updates the
+/// activity whenever the project, language, or logo asset changes.
 pub const DISCORD_DEFAULT_LOGO: str = "gruv_logo"
 pub const DISCORD_EDITOR_NAME: str = "Gruv"
 pub const DISCORD_CODING_HAND: str = "Coding by hand"
@@ -14,8 +15,109 @@ pub const DISCORD_RETRY_MS: u64 = 5000u64
 pub const DISCORD_LOGO_FILE_NAME: str = "gruv-discord-logo.png"
 pub const DISCORD_PORTAL_URL: str = "https://discord.com/developers/applications"
 
+priv const WIN_IPC_CHUNK: u64 = 4096u64
+priv const WIN_IPC_OVERLAPPED_WORDS: u64 = 4u64
+priv const WIN_IPC_INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+priv const WIN_GENERIC_READ: u32 = 0x8000_0000u32
+priv const WIN_GENERIC_WRITE: u32 = 0x4000_0000u32
+priv const WIN_FILE_SHARE_READ_WRITE: u32 = 0x0000_0003u32
+priv const WIN_OPEN_EXISTING: u32 = 3u32
+priv const WIN_FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000u32
+priv const WIN_ERROR_IO_INCOMPLETE: u32 = 996u32
+priv const WIN_ERROR_IO_PENDING: u32 = 997u32
+priv const WIN_WAIT_OBJECT_0: u32 = 0u32
+priv const WIN_WAIT_TIMEOUT: u32 = 258u32
+priv const WIN_CLEAR_WAIT_MS: u32 = 500u32
+
+/// Raw Win32 handle/pointer shape matching `std.rt.WinPtr` and `pkg/pty`.
+@derive(Copy)
+@repr(transparent)
+priv struct WinPtr {
+    priv addr: u64,
+}
+
+/// Nullable `LPDWORD` out-parameter cell matching `std.rt.WinU32Out`.
+@derive(Copy)
+@repr(C)
+priv struct WinU32Out {
+    value: u32,
+}
+
+priv fn win_opt_ptr(addr: u64) -> Option<WinPtr> {
+    if addr == 0u64 { Option<WinPtr>.None } else { Option<WinPtr>.Some(WinPtr { addr: addr }) }
+}
+
+priv fn win_u32_out(opt: Option<WinU32Out>) -> u32 {
+    match opt {
+        .Some(out) => out.value,
+        .None => 0u32,
+    }
+}
+
+/// Win32 kernel32 calls for the Discord named-pipe transport. Shapes match
+/// `std.rt.WinKernelSys` and `pkg/pty` so single-shard Windows builds link cleanly.
+pub shareable extern service DiscordWinSys {
+    @target(os: "windows")
+    priv fn win_get_last_error() -> u32 = "GetLastError";
+    @target(os: "windows")
+    priv fn win_close_handle(handle: u64) -> i32 = "CloseHandle";
+    @target(os: "windows")
+    priv fn win_wait_for_single_object(handle: u64, timeout_ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os: "windows")
+    priv fn win_create_event_w(sec: Option<WinPtr>, manual_reset: i32, initial_state: i32, name: Option<WinPtr>) -> u64 = "CreateEventW";
+    @target(os: "windows")
+    priv fn win_reset_event(h_event: u64) -> i32 = "ResetEvent";
+    @target(os: "windows")
+    priv fn win_create_file_w(
+        @ptr path: [u16],
+        desired_access: u32,
+        share_mode: u32,
+        sec_attrs: Option<WinPtr>,
+        creation_disp: u32,
+        flags_and_attrs: u32,
+        template_file: u64,
+    ) -> u64 = "CreateFileW";
+    @target(os: "windows")
+    priv fn win_read_file(
+        handle: Option<WinPtr>,
+        @ptr mut buf: [u8],
+        to_read: u32,
+        mut bytes_read: Option<WinU32Out>,
+        @ptr mut overlapped: [u64],
+    ) -> i32 = "ReadFile";
+    @target(os: "windows")
+    priv fn win_write_file(
+        handle: Option<WinPtr>,
+        @ptr buf: [u8],
+        to_write: u32,
+        mut bytes_written: Option<WinU32Out>,
+        @ptr mut overlapped: [u64],
+    ) -> i32 = "WriteFile";
+    @target(os: "windows")
+    priv fn win_get_overlapped_result(
+        h_file: u64,
+        @ptr mut overlapped: [u64],
+        mut transferred: u32,
+        wait: i32,
+    ) -> i32 = "GetOverlappedResult";
+    @target(os: "windows")
+    priv fn win_cancel_io_ex(
+        h_file: u64,
+        @ptr mut overlapped: [u64],
+    ) -> i32 = "CancelIoEx";
+}
+
 pub struct DiscordClient {
     priv fd_raw: i32 = -1i32
+    priv win_handle: u64 = 0u64
+    priv win_read_event: u64 = 0u64
+    priv win_write_event: u64 = 0u64
+    priv win_read_ov: Vec<u64> = Vec.new<u64>()
+    priv win_write_ov: Vec<u64> = Vec.new<u64>()
+    priv win_read_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv win_write_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv win_read_pending: bool = false
+    priv win_write_pending: bool = false
     ready: bool = false
     client_id: str = ""
     last_details: str = ""
@@ -220,6 +322,304 @@ priv fn discord_ipc_paths() -> Vec<str> needs { std.sys.Env } {
     paths
 }
 
+/// Windows named-pipe candidates for Discord IPC, plus an explicit pipe-path override.
+pub fn discord_windows_ipc_paths(override_path: str) -> Vec<str> {
+    let paths: Vec<str> = Vec.new<str>()
+    let trimmed = override_path.trim()
+    if !trimmed.is_empty() {
+        paths.push(trimmed.clone())
+        return paths
+    }
+    for i in 0u64..10u64 {
+        paths.push("\\\\.\\pipe\\discord-ipc-${i}")
+    }
+    paths
+}
+
+priv fn discord_win_valid_handle(handle: u64) -> bool {
+    handle != 0u64 && handle != WIN_IPC_INVALID_HANDLE
+}
+
+priv fn discord_win_fill_overlapped(mut ov: Vec<u64>, event_handle: u64) {
+    ov[0] = 0u64
+    ov[1] = 0u64
+    ov[2] = 0u64
+    ov[3] = event_handle
+}
+
+priv fn discord_win_close_quiet(handle: u64) needs { DiscordWinSys } {
+    if std.os.target() is .Windows && discord_win_valid_handle(handle) {
+        let _ = DiscordWinSys.win_close_handle(handle)
+    }
+}
+
+priv fn discord_win_connect(mut d: DiscordClient, path: str) -> bool needs { DiscordWinSys } {
+    if !(std.os.target() is .Windows) { return false }
+    let wide: Vec<u16> = std.sys.utf8_to_utf16_nul(path)
+    let handle: u64 = {
+        let units: [u16] = wide.view_of()
+        DiscordWinSys.win_create_file_w(
+            units,
+            WIN_GENERIC_READ | WIN_GENERIC_WRITE,
+            WIN_FILE_SHARE_READ_WRITE,
+            .None,
+            WIN_OPEN_EXISTING,
+            WIN_FILE_FLAG_OVERLAPPED,
+            0u64,
+        )
+    }
+    let _keep_wide: u64 = wide.len()
+    if !discord_win_valid_handle(handle) { return false }
+    let read_event: u64 = DiscordWinSys.win_create_event_w(.None, 1i32, 0i32, .None)
+    if !discord_win_valid_handle(read_event) {
+        discord_win_close_quiet(handle)
+        return false
+    }
+    let write_event: u64 = DiscordWinSys.win_create_event_w(.None, 1i32, 0i32, .None)
+    if !discord_win_valid_handle(write_event) {
+        discord_win_close_quiet(read_event)
+        discord_win_close_quiet(handle)
+        return false
+    }
+    d.win_handle = handle
+    d.win_read_event = read_event
+    d.win_write_event = write_event
+    d.win_read_ov = Vec.filled<u64>(WIN_IPC_OVERLAPPED_WORDS, 0u64)
+    d.win_write_ov = Vec.filled<u64>(WIN_IPC_OVERLAPPED_WORDS, 0u64)
+    d.win_read_buf = std.bytes.Bytes.zeroed(WIN_IPC_CHUNK)
+    d.win_write_buf = std.bytes.Bytes.zeroed(WIN_IPC_CHUNK)
+    d.win_read_pending = false
+    d.win_write_pending = false
+    true
+}
+
+/// Cancels any in-flight overlapped reads/writes and waits for the kernel to release its
+/// pointers before the connection buffers/handle are reused or closed.
+priv fn discord_win_drain_pending(mut d: DiscordClient) needs { DiscordWinSys } {
+    if !discord_win_valid_handle(d.win_handle) { return }
+    if d.win_read_pending {
+        {
+            let ov_s: [u64] = d.win_read_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+            let _ = DiscordWinSys.win_cancel_io_ex(d.win_handle, mut ov_s)
+        }
+        let transferred: u32 = 0u32
+        {
+            let ov_s: [u64] = d.win_read_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+            let _ = DiscordWinSys.win_get_overlapped_result(d.win_handle, mut ov_s, mut transferred, 1i32)
+        }
+        d.win_read_pending = false
+    }
+    if d.win_write_pending {
+        {
+            let ov_s: [u64] = d.win_write_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+            let _ = DiscordWinSys.win_cancel_io_ex(d.win_handle, mut ov_s)
+        }
+        let transferred: u32 = 0u32
+        {
+            let ov_s: [u64] = d.win_write_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+            let _ = DiscordWinSys.win_get_overlapped_result(d.win_handle, mut ov_s, mut transferred, 1i32)
+        }
+        d.win_write_pending = false
+    }
+}
+
+priv fn discord_win_close(mut d: DiscordClient) needs { DiscordWinSys } {
+    if !(std.os.target() is .Windows) { return }
+    discord_win_drain_pending(mut d)
+    let handle = d.win_handle
+    let read_event = d.win_read_event
+    let write_event = d.win_write_event
+    d.win_handle = 0u64
+    d.win_read_event = 0u64
+    d.win_write_event = 0u64
+    discord_win_close_quiet(handle)
+    discord_win_close_quiet(read_event)
+    discord_win_close_quiet(write_event)
+    d.win_read_pending = false
+    d.win_write_pending = false
+}
+
+/// Moves completed reads from the persistent read buffer into the frame accumulator.
+priv fn discord_win_append_read(mut d: DiscordClient, count: u64) {
+    if count == 0u64 { return }
+    let copy: Vec<u8> = {
+        let src: [u8] = d.win_read_buf.view_of()
+        let dst: Vec<u8> = Vec.filled<u8>(count, 0u8)
+        for i in 0..count {
+            dst[i] = src[i]
+        }
+        dst
+    }
+    d.in_buf.push_bytes(copy.view_of())
+}
+
+/// Advances one overlapped read: polls an in-flight read or starts the next one.
+priv fn discord_win_pump_read(mut d: DiscordClient) -> IoStep needs { DiscordWinSys } {
+    if !discord_win_valid_handle(d.win_handle) { return IoStep.Dead }
+    if d.win_read_pending {
+        let waited: u32 = DiscordWinSys.win_wait_for_single_object(d.win_read_event, 0u32)
+        if waited == WIN_WAIT_TIMEOUT { return IoStep.Again }
+        if waited != WIN_WAIT_OBJECT_0 { return IoStep.Dead }
+        let transferred: u32 = 0u32
+        let ok: i32 = {
+            let ov_s: [u64] = d.win_read_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+            DiscordWinSys.win_get_overlapped_result(d.win_handle, mut ov_s, mut transferred, 0i32)
+        }
+        if ok == 0i32 {
+            let gle: u32 = DiscordWinSys.win_get_last_error()
+            if gle == WIN_ERROR_IO_INCOMPLETE { return IoStep.Again }
+            return IoStep.Dead
+        }
+        d.win_read_pending = false
+        let count = transferred.to_u64()
+        if count == 0u64 { return IoStep.Dead }
+        discord_win_append_read(mut d, count)
+        return IoStep.Ok(count)
+    }
+    if DiscordWinSys.win_reset_event(d.win_read_event) == 0i32 { return IoStep.Dead }
+    discord_win_fill_overlapped(mut d.win_read_ov, d.win_read_event)
+    let handle_opt = win_opt_ptr(d.win_handle)
+    let got: Option<WinU32Out> = .Some(WinU32Out { value: 0u32 })
+    let ok: i32 = {
+        let buf_s: [u8] = d.win_read_buf.slice_mut(0u64, WIN_IPC_CHUNK)
+        let ov_s: [u64] = d.win_read_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+        DiscordWinSys.win_read_file(handle_opt, mut buf_s, WIN_IPC_CHUNK.to_u32(), mut got, mut ov_s)
+    }
+    if ok != 0i32 {
+        let count = win_u32_out(got).to_u64()
+        if count == 0u64 { return IoStep.Dead }
+        discord_win_append_read(mut d, count)
+        return IoStep.Ok(count)
+    }
+    let gle: u32 = DiscordWinSys.win_get_last_error()
+    if gle == WIN_ERROR_IO_PENDING {
+        d.win_read_pending = true
+        return IoStep.Again
+    }
+    IoStep.Dead
+}
+
+/// Checks for completion of the in-flight overlapped write.
+priv fn discord_win_finish_write(mut d: DiscordClient) -> IoStep needs { DiscordWinSys } {
+    if !d.win_write_pending { return IoStep.Again }
+    let waited: u32 = DiscordWinSys.win_wait_for_single_object(d.win_write_event, 0u32)
+    if waited == WIN_WAIT_TIMEOUT { return IoStep.Again }
+    if waited != WIN_WAIT_OBJECT_0 { return IoStep.Dead }
+    let transferred: u32 = 0u32
+    let ok: i32 = {
+        let ov_s: [u64] = d.win_write_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+        DiscordWinSys.win_get_overlapped_result(d.win_handle, mut ov_s, mut transferred, 0i32)
+    }
+    if ok == 0i32 {
+        let gle: u32 = DiscordWinSys.win_get_last_error()
+        if gle == WIN_ERROR_IO_INCOMPLETE { return IoStep.Again }
+        return IoStep.Dead
+    }
+    d.win_write_pending = false
+    let count = transferred.to_u64()
+    if count == 0u64 { return IoStep.Dead }
+    IoStep.Ok(count)
+}
+
+/// Copies the next queued chunk into the persistent write buffer and starts an overlapped write.
+priv fn discord_win_start_write(mut d: DiscordClient) -> IoStep needs { DiscordWinSys } {
+    if !discord_win_valid_handle(d.win_handle) { return IoStep.Dead }
+    if d.win_write_pending { return IoStep.Again }
+    let remaining = d.out_buf.len() - d.out_start
+    if remaining == 0u64 { return IoStep.Ok(0u64) }
+    let chunk: u64 = if remaining > WIN_IPC_CHUNK { WIN_IPC_CHUNK } else { remaining }
+    let i = 0u64
+    while i < chunk {
+        let byte: u8 = {
+            let src: [u8] = d.out_buf.view_of()
+            src[d.out_start + i]
+        }
+        d.win_write_buf.set(i, byte)
+        i += 1u64
+    }
+    if DiscordWinSys.win_reset_event(d.win_write_event) == 0i32 { return IoStep.Dead }
+    discord_win_fill_overlapped(mut d.win_write_ov, d.win_write_event)
+    let handle_opt = win_opt_ptr(d.win_handle)
+    let wrote: Option<WinU32Out> = .Some(WinU32Out { value: 0u32 })
+    let ok: i32 = {
+        let buf_s: [u8] = d.win_write_buf.view_of()
+        let ov_s: [u64] = d.win_write_ov.slice_mut(0u64, WIN_IPC_OVERLAPPED_WORDS)
+        DiscordWinSys.win_write_file(handle_opt, buf_s, chunk.to_u32(), mut wrote, mut ov_s)
+    }
+    if ok != 0i32 {
+        let count = win_u32_out(wrote).to_u64()
+        if count == 0u64 { return IoStep.Dead }
+        return IoStep.Ok(count)
+    }
+    let gle: u32 = DiscordWinSys.win_get_last_error()
+    if gle == WIN_ERROR_IO_PENDING {
+        d.win_write_pending = true
+        return IoStep.Again
+    }
+    IoStep.Dead
+}
+
+/// Non-blocking Windows outbox flush used by the editor loop.
+priv fn discord_win_flush_outbox(mut d: DiscordClient) -> bool needs { DiscordWinSys } {
+    if !discord_win_valid_handle(d.win_handle) { return true }
+    if d.win_write_pending {
+        match discord_win_finish_write(mut d) {
+            .Again => return true,
+            .Dead => return false,
+            .Ok(count) => d.out_start += count,
+        }
+    }
+    loop {
+        let step = discord_win_start_write(mut d)
+        match step {
+            .Again => return true,
+            .Dead => return false,
+            .Ok(count) => {
+                d.out_start += count
+                if d.out_start >= d.out_buf.len() { break }
+            },
+        }
+    }
+    if d.out_start > 0u64 {
+        d.out_buf.clear()
+        d.out_start = 0u64
+    }
+    true
+}
+
+/// Bounded blocking flush used only to deliver the clear-activity frame on disable/exit.
+priv fn discord_win_flush_blocking(mut d: DiscordClient, wait_ms: u32) -> bool needs { DiscordWinSys } {
+    if !discord_win_valid_handle(d.win_handle) { return false }
+    loop {
+        if d.win_write_pending {
+            let waited: u32 = DiscordWinSys.win_wait_for_single_object(d.win_write_event, wait_ms)
+            if waited != WIN_WAIT_OBJECT_0 {
+                discord_win_drain_pending(mut d)
+                return false
+            }
+            match discord_win_finish_write(mut d) {
+                .Ok(count) => d.out_start += count,
+                .Again => {
+                    discord_win_drain_pending(mut d)
+                    return false
+                },
+                .Dead => return false,
+            }
+        }
+        if d.out_start >= d.out_buf.len() { break }
+        match discord_win_start_write(mut d) {
+            .Again => (),
+            .Dead => return false,
+            .Ok(count) => d.out_start += count,
+        }
+    }
+    if d.out_start > 0u64 {
+        d.out_buf.clear()
+        d.out_start = 0u64
+    }
+    true
+}
+
 /// Reads from non-blocking raw descriptor without transferring ownership out of it.
 priv fn discord_recv_raw(raw: i32, mut buf: [u8]) -> IoStep needs { std.os.Libc } {
     let fd = std.os.from_raw(raw)
@@ -253,7 +653,15 @@ priv fn discord_connect_path(mut d: DiscordClient, path: str) -> bool needs { st
     }
 }
 
-priv fn discord_try_connect(mut d: DiscordClient) -> bool needs { std.os.Libc, std.sys.Env } {
+priv fn discord_try_connect(mut d: DiscordClient) -> bool needs { std.os.Libc, DiscordWinSys, std.sys.Env } {
+    if std.os.target() is .Windows {
+        let override_path = std.sys.Env.var("GRUV_DISCORD_IPC_PATH") ?? ""
+        let paths = discord_windows_ipc_paths(override_path)
+        for path in paths {
+            if discord_win_connect(mut d, path) { return true }
+        }
+        return false
+    }
     if !(std.os.target() is .Linux | .MacOs) { return false }
     let paths = discord_ipc_paths()
     for path in paths {
@@ -262,8 +670,17 @@ priv fn discord_try_connect(mut d: DiscordClient) -> bool needs { std.os.Libc, s
     false
 }
 
-priv fn discord_close_connection(mut d: DiscordClient) needs { std.os.Libc } {
-    if d.fd_raw >= 0i32 {
+priv fn discord_is_connected(d: DiscordClient) -> bool {
+    if std.os.target() is .Windows {
+        return discord_win_valid_handle(d.win_handle)
+    }
+    d.fd_raw >= 0i32
+}
+
+priv fn discord_close_connection(mut d: DiscordClient) needs { std.os.Libc, DiscordWinSys } {
+    if std.os.target() is .Windows {
+        discord_win_close(mut d)
+    } else if d.fd_raw >= 0i32 {
         std.os.close_quiet(std.os.from_raw(d.fd_raw))
         d.fd_raw = -1i32
     }
@@ -276,6 +693,8 @@ priv fn discord_close_connection(mut d: DiscordClient) needs { std.os.Libc } {
     d.in_start = 0u64
     d.out_buf.clear()
     d.out_start = 0u64
+    d.win_read_pending = false
+    d.win_write_pending = false
 }
 
 priv fn discord_enqueue_frame(mut d: DiscordClient, opcode: u32, payload: str) {
@@ -284,8 +703,11 @@ priv fn discord_enqueue_frame(mut d: DiscordClient, opcode: u32, payload: str) {
     d.out_buf.push_str(payload)
 }
 
-/// Sends as much of the queued outbound stream as the non-blocking socket accepts.
-priv fn discord_flush_outbox(mut d: DiscordClient) -> bool needs { std.os.Libc } {
+/// Sends as much of the queued outbound stream as the non-blocking transport accepts.
+priv fn discord_flush_outbox(mut d: DiscordClient) -> bool needs { std.os.Libc, DiscordWinSys } {
+    if std.os.target() is .Windows {
+        return discord_win_flush_outbox(mut d)
+    }
     if d.fd_raw < 0i32 { return true }
     while d.out_start < d.out_buf.len() {
         let step: IoStep = {
@@ -365,21 +787,37 @@ priv fn discord_payload_event(payload: str) -> str {
 
 /// Reads available bytes and handles incoming frames. Returns false when the socket
 /// closed, failed, or sent a malformed/close frame.
-priv fn discord_read_incoming(mut d: DiscordClient) -> bool needs { std.os.Libc } {
-    if d.fd_raw < 0i32 { return false }
-    let buf: [u8; 4096] = [0; 4096]
+priv fn discord_read_incoming(mut d: DiscordClient) -> bool needs { std.os.Libc, DiscordWinSys } {
+    if !discord_is_connected(d) { return false }
     let alive = true
-    let spins = 0u64
-    let reading = true
-    while reading && spins < 64u64 {
-        spins += 1u64
-        match discord_recv_raw(d.fd_raw, mut buf) {
-            .Ok(n) => d.in_buf.push_bytes(buf[0..n]),
-            .Again => reading = false,
-            .Dead => {
-                alive = false
-                reading = false
-            },
+    if std.os.target() is .Windows {
+        let spins = 0u64
+        let reading = true
+        while reading && spins < 64u64 {
+            spins += 1u64
+            match discord_win_pump_read(mut d) {
+                .Ok(_) => (),
+                .Again => reading = false,
+                .Dead => {
+                    alive = false
+                    reading = false
+                },
+            }
+        }
+    } else {
+        let buf: [u8; 4096] = [0; 4096]
+        let spins = 0u64
+        let reading = true
+        while reading && spins < 64u64 {
+            spins += 1u64
+            match discord_recv_raw(d.fd_raw, mut buf) {
+                .Ok(n) => d.in_buf.push_bytes(buf[0..n]),
+                .Again => reading = false,
+                .Dead => {
+                    alive = false
+                    reading = false
+                },
+            }
         }
     }
     if !alive { return false }
@@ -401,11 +839,21 @@ priv fn discord_read_incoming(mut d: DiscordClient) -> bool needs { std.os.Libc 
     true
 }
 
-priv fn discord_clear_and_close(mut d: DiscordClient, now_ms: u64) needs { std.os.Libc } {
-    if d.fd_raw >= 0i32 && d.ready {
+priv fn discord_clear_and_close(mut d: DiscordClient, now_ms: u64) needs { std.os.Libc, DiscordWinSys } {
+    if discord_is_connected(d) && d.ready {
         d.nonce_seq += 1u64
         let nonce = "${d.nonce_seq}"
         let payload = discord_clear_activity_payload(std.os.current_pid().to_u64(), nonce)
+        if std.os.target() is .Windows {
+            discord_win_drain_pending(mut d)
+            d.out_buf.clear()
+            d.out_start = 0u64
+            discord_enqueue_frame(mut d, 1u32, payload)
+            let _ = discord_win_flush_blocking(mut d, WIN_CLEAR_WAIT_MS)
+            discord_close_connection(mut d)
+            d.next_attempt_ms = now_ms
+            return
+        }
         d.out_buf.clear()
         d.out_start = 0u64
         discord_enqueue_frame(mut d, 1u32, payload)
@@ -418,22 +866,22 @@ priv fn discord_clear_and_close(mut d: DiscordClient, now_ms: u64) needs { std.o
 /// Non-blocking status sync called from the editor loop. Connects or reconnects when
 /// enabled and configured, completes the handshake, sends activity changes immediately,
 /// answers pings with pongs, and clears/closes when disabled or invalidated.
-pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std.os.Libc, std.sys.Env } {
+pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std.os.Libc, DiscordWinSys, std.sys.Env } {
     let now_ms = now_ns / 1_000_000u64
     let client_id = discord_effective_client_id(a)
     let enabled = a.settings.discord_enabled && discord_valid_client_id(client_id)
     if !enabled {
-        if d.fd_raw >= 0i32 {
+        if discord_is_connected(d) {
             discord_clear_and_close(mut d, now_ms)
         }
         d.next_attempt_ms = 0u64
         return
     }
-    if d.fd_raw >= 0i32 && d.client_id != client_id {
+    if discord_is_connected(d) && d.client_id != client_id {
         discord_clear_and_close(mut d, now_ms)
         d.next_attempt_ms = 0u64
     }
-    if d.fd_raw < 0i32 {
+    if !discord_is_connected(d) {
         if now_ms < d.next_attempt_ms { return }
         if !discord_try_connect(mut d) {
             d.next_attempt_ms = now_ms + DISCORD_RETRY_MS
@@ -448,6 +896,8 @@ pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std
         d.in_start = 0u64
         d.out_buf.clear()
         d.out_start = 0u64
+        d.win_read_pending = false
+        d.win_write_pending = false
         let handshake = discord_handshake_payload(client_id)
         discord_enqueue_frame(mut d, 0u32, handshake)
     }
@@ -461,7 +911,7 @@ pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std
         d.next_attempt_ms = now_ms + DISCORD_RETRY_MS
         return
     }
-    if d.ready && d.fd_raw >= 0i32 {
+    if d.ready && discord_is_connected(d) {
         let details = discord_activity_details(a)
         let state = discord_activity_state()
         let logo = discord_effective_logo(a)
@@ -482,14 +932,23 @@ pub fn DiscordClient.tick(mut d: DiscordClient, a: App, now_ns: u64) needs { std
 }
 
 /// Clears this process's activity and closes the IPC socket on editor exit.
-pub fn DiscordClient.shutdown(move d: DiscordClient) needs { std.os.Libc } {
-    let DiscordClient { fd_raw, ready, .. } = d
-    if fd_raw >= 0i32 {
-        if ready {
+pub fn DiscordClient.shutdown(mut d: DiscordClient) needs { std.os.Libc, DiscordWinSys } {
+    if std.os.target() is .Windows {
+        if discord_win_valid_handle(d.win_handle) && d.ready {
             let payload = discord_clear_activity_payload(std.os.current_pid().to_u64(), "shutdown")
-            let frame = discord_frame_bytes(1u32, payload)
-            let _ = discord_send_raw(fd_raw, frame.view_of())
+            discord_win_drain_pending(mut d)
+            d.out_buf.clear()
+            d.out_start = 0u64
+            discord_enqueue_frame(mut d, 1u32, payload)
+            let _ = discord_win_flush_blocking(mut d, WIN_CLEAR_WAIT_MS)
         }
-        std.os.close_quiet(std.os.from_raw(fd_raw))
+        discord_close_connection(mut d)
+        return
     }
+    if d.fd_raw >= 0i32 && d.ready {
+        let payload = discord_clear_activity_payload(std.os.current_pid().to_u64(), "shutdown")
+        let frame = discord_frame_bytes(1u32, payload)
+        let _ = discord_send_raw(d.fd_raw, frame.view_of())
+    }
+    discord_close_connection(mut d)
 }

@@ -2,7 +2,20 @@ Package {
     name: "gruv"
     version: "0.1.0"
     entry: "gruv.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: [
+            "GetLastError",
+            "CloseHandle",
+            "WaitForSingleObject",
+            "CreateEventW",
+            "ResetEvent",
+            "CreateFileW",
+            "ReadFile",
+            "WriteFile",
+            "GetOverlappedResult",
+            "CancelIoEx",
+        ]
+    }
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "syntax", source: .Blood },
