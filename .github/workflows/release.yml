@@ -360,11 +360,56 @@ jobs:
             exit 1
           fi
           tag="v${version}"
+          retry() {
+            local attempts="$1"
+            shift
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$attempts" ]; then
+                return 1
+              fi
+              echo "::warning::command failed (attempt ${attempt}/${attempts}); retrying in 5s"
+              sleep 5
+              attempt=$((attempt + 1))
+            done
+          }
+          verify_release_assets() {
+            local names
+            names=$(gh release view "$tag" --json assets --jq '.assets[].name') || return 1
+            local file name
+            for file in dist/*; do
+              name=$(basename "$file")
+              if ! printf '%s\n' "$names" | grep -Fxq "$name"; then
+                echo "::warning::release asset ${name} is missing"
+                return 1
+              fi
+            done
+          }
+          ensure_release() {
+            if gh release view "$tag" >/dev/null 2>&1; then
+              return 0
+            fi
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Gruv ${version}" --generate-notes --latest
+          }
+          upload_release_assets() {
+            local file name
+            for file in dist/*; do
+              name=$(basename "$file")
+              if ! retry 4 gh release upload "$tag" "$file" --clobber; then
+                echo "::error::failed to upload release asset ${name}"
+                return 1
+              fi
+            done
+            verify_release_assets
+          }
           echo "Publishing release ${tag} from ${GITHUB_SHA}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/* --clobber
-            gh release edit "$tag" --latest
-          else
-            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Gruv ${version}" --generate-notes --latest
-          fi
-          gh release view "$tag"
+          # GitHub's release-asset endpoints occasionally return transient 5xx
+          # responses during clobber replacement, so retry and verify every asset.
+          retry 4 ensure_release
+          retry 3 upload_release_assets
+          retry 4 gh release edit "$tag" --latest
+          retry 4 verify_release_assets
+          retry 4 gh release view "$tag"
