@@ -132,7 +132,8 @@ Command names take precedence over bare paths; open a file literally named `upda
 - **Session persistence** (`src/session.blood`): the selected theme, open files, active buffer, per-buffer caret/scroll positions, sidebar visibility, expanded folders, and sidebar selection are saved as JSON and restored on the next launch. Missing files are skipped, malformed session files are ignored, and no untitled buffer is created. The default session path is `$XDG_CONFIG_HOME/gruv/session.json` (or `~/.config/gruv/session.json`), `%APPDATA%\gruv\session.json` on Windows, or `.gruv/session.json` as a fallback; override it with `GRUV_SESSION_FILE`.
 - **Ribbon** (bottom row) with live context (`file line:col` or sidebar help), context key hints, LSP server status (`lsp: clangd ready`, etc.), and transient status messages.
 - **Language & folder icons:** colored single-cell Nerd Font icons for folders (open/closed), special filenames (`.gitignore`, `README.md`, `Dockerfile`, `package.json`, `CMakeLists.txt`, `prism.json`, `prism-package.json`, `Facet`, etc.), and all 84 built-in languages (with the language registry as the fallback for every recognized extension and filename) in the sidebar, Trail Bar, and Quick Open lens. Requires a Nerd Font (verified with JetBrainsMono Nerd Font Mono).
-- **Command Palette** (`src/commands.blood`): open with `F1`, `Ctrl+Shift+P`, or `Alt+X` to search and run editor, file, view, HTML, and LSP commands by keyboard or mouse, with subsequence fuzzy ranking and a compact floating box.
+- **Command Palette** (`src/commands.blood`): open with `F1`, `Ctrl+Shift+P`, or `Alt+X` to search and run editor, file, view, HTML, LSP, terminal, and keybind commands by keyboard or mouse, with subsequence fuzzy ranking, live shortcut hints, and a compact floating box. It includes `View: Show All Keybindings` and `App: Edit Keybindings`.
+- **Remappable keybindings** (`src/keybinds.blood`): every command and terminal shortcut participates in one keybind registry. Press `F8` or run `View: Show All Keybindings` from the Command Palette to browse every shortcut in a scrollable overlay, and `F9` or `App: Edit Keybindings` to rebind: `Enter` captures a new chord, `Delete`/`Backspace` unbinds, `r` restores the default, and `Esc` cancels or closes. Overrides are saved as JSON to `$XDG_CONFIG_HOME/gruv/keybindings.json` (or `~/.config/gruv/keybindings.json`), `%APPDATA%\gruv\keybindings.json` on Windows, or `.gruv/keybindings.json` as a fallback; override the path with `GRUV_KEYBINDINGS_FILE`. Ctrl/Alt/Super (or a function key) is required for a binding so plain typing is never stolen.
 - **Themes:** Ember Darkroom remains the default (`src/palette.blood`, `design/palette.json`), with 35 built-in light and dark themes plus custom JSON themes selectable from the Command Palette (`src/themes.blood`). See [Themes](#themes).
 
 ### Language intelligence
@@ -140,7 +141,7 @@ Command names take precedence over bare paths; open a file literally named `upda
 - **Built-in syntax highlighting for 84 languages** (`src/langs.blood`, `src/lex_custom.blood`, `pkg/syntax`): native `pkg/syntax` grammars for Blood, Rust, Python, JS/TS/JSX/TSX, C/C++/Objective-C, Swift, Kotlin, Shell, JSON, SQL, YAML, TOML, and Diff; plus Gruv's own line lexer for markup (HTML/XML/Vue/Svelte/Astro), CSS/SCSS/Less, Markdown, and 50+ code languages (Go, Zig, Java, C#, F#, Scala, Dart, D, Nim, Odin, Crystal, V, Pascal, Fortran, Ada, Assembly, Verilog, Solidity, Haskell, Elm, OCaml, ReasonML, ReScript, Elixir, Erlang, Clojure, Lisp, Scheme, Racket, PureScript, Ruby, PHP, Perl, Lua, R, Julia, Tcl, GDScript, Raku, VHDL, Nix, Terraform/HCL, Dockerfile, Make, CMake, INI, dotenv, gitignore, Protobuf, GraphQL, Prisma, LaTeX, Typst, Bazel, Prism, PrismX, Facet, and Prism manifests). Per-line lexer checkpoints/state are cached on the `Buffer`, so painting only lexes visible lines. Comment toggling uses each language's real line marker or block-comment delimiters, and IntelliSense keywords come from the same registry.
 - **Data-driven Prism support** (`src/semantic.blood`, `src/lsp_client.blood`): `.prism`/`.pri`, `.prismx`, `.facet`/`Facet`, and `prism.json`/`prism-package.json` start Prism's own `prism lsp --quiet` server with the correct per-document language id. Prism's live LSP semantic-token legend is decoded and overlaid on Gruv's vocabulary-free fallback lexer, so new Prism keywords and token kinds highlight without updating Gruv; completion, hover, diagnostics, and go-to-definition also flow through the same LSP client. The semantic overlay stays active across edits and remaps token spans locally while Prism computes its next semantic-token delta, so highlighting no longer flashes back to the vocabulary-free fallback after typing.
 - **Automatic external file reload:** open buffers are checked against their on-disk stamp every 200 ms. Clean buffers reload immediately while preserving caret line/column and show a status notice; dirty buffers keep unsaved edits and show an external-change warning instead of overwriting them. Saving or undoing back to the external content syncs the stamp and clears the conflict.
-- **Integrated terminal** (`src/term_panel.blood`): a bottom terminal panel inside the editor with a real cross-platform PTY (`pkg/pty`, POSIX and Windows ConPTY) and a full VT500/xterm emulator (`pkg/vt`). Toggle it with `Ctrl+T` or `Ctrl+Backtick`, restart the shell with `Ctrl+Shift+Backtick`, or use the `Terminal:` entries in the Command Palette. It resolves the default shell from `GRUV_SHELL`, then `SHELL` (fully-qualified on Windows), then the platform default (`/bin/sh` on POSIX and `%ComSpec%`/`System32\cmd.exe` on Windows), starts PowerShell/pwsh with `-NoLogo`, and forwards resized window dimensions, colors, keyboard input (including Ctrl sequences and Kitty protocol), mouse reporting when the shell requests it, bracketed paste, and wheel scrollback. Spawning or exiting the shell never crashes Gruv; the panel shows the exit status and can be restarted in place.
+- **Integrated terminal** (`src/term_panel.blood`): a bottom terminal panel inside the editor with a real cross-platform PTY (`pkg/pty`, POSIX and Windows ConPTY) and a full VT500/xterm emulator (`pkg/vt`). Toggle it with `Ctrl+T` or `Ctrl+Backtick` (works both to open/focus it and to hide it while the terminal is focused), restart the shell with `Ctrl+Shift+Backtick` or `Terminal: Restart Shell` from the Command Palette, and leave with `Alt+E`. Terminal shortcuts are part of the remappable keybind registry. It resolves the default shell from `GRUV_SHELL`, then `SHELL` (fully-qualified on Windows), then the platform default (`/bin/sh` on POSIX and `%ComSpec%`/`System32\cmd.exe` on Windows), starts PowerShell/pwsh with `-NoLogo`, and forwards resized window dimensions, colors, keyboard input (including Ctrl sequences and Kitty protocol), mouse reporting when the shell requests it, bracketed paste, and wheel scrollback. Spawning or exiting the shell never crashes Gruv; the panel shows the exit status and can be restarted in place. Key press/release events are encoded distinctly so Kitty-protocol releases never duplicate typed letters in the shell.
 - **Multi-language LSP & IntelliSense** (`src/lsp_client.blood`, `src/lsp.blood`): non-blocking JSON-RPC client that starts the language server for the active file on demand, syncs open buffers (`didOpen`/`didChange`), shows completion popups (manual `Ctrl+Space` or auto while typing), hover documentation (`Ctrl+K`), go-to-definition (`F12`), and inline + gutter diagnostics. Includes instant local keyword/buffer-identifier IntelliSense for every language and as a fallback while a server starts or when one is not installed.
 - **System clipboard** (`src/clipboard.blood`): `Ctrl+C`/`Ctrl+X`/`Ctrl+V` and Thumb Layer copies read and write the real OS clipboard when a platform tool is available — `wl-copy`/`wl-paste`, `xclip`, or `xsel` on Linux/BSD, `pbcopy`/`pbpaste` on macOS, and PowerShell `Get-Clipboard`/`Set-Clipboard` on Windows. Pasted clipboard text is sanitized (CRLF normalized, control bytes stripped); Gruv still keeps its internal clipboard and OSC 52 fallback, and terminal bracketed paste continues to work when no native tool is installed.
 
@@ -187,7 +188,7 @@ Drop `.json` files into any of these directories (all are scanned):
 
 Set `GRUV_THEMES_DIR=/path/to/dir` to scan a single directory instead. Each file is optional and invalid files are skipped; reload with `Theme: Reload Custom Themes` after editing. The file name becomes the theme id (`my-theme.json` → `custom-my-theme`).
 
-Custom themes can either inherit a built-in base or start completely from scratch:
+Custom themes are completely self-contained by default, and can optionally inherit a built-in base:
 
 ```json
 {
@@ -207,7 +208,6 @@ Custom themes can either inherit a built-in base or start completely from scratc
 ```json
 {
   "name": "My Scratch Theme",
-  "base": "none",
   "type": "dark",
   "colors": {
     "bg": "#101014",
@@ -223,13 +223,13 @@ Custom themes can either inherit a built-in base or start completely from scratc
 ```
 
 - `name` is shown in the palette command (`Theme: My Custom Theme`); it defaults to the file name.
-- `base` is any built-in theme id or name (case-insensitive); omitted `base` inherits from Ember Darkroom. Any omitted color inherits from the base palette.
-- For a completely custom theme that inherits nothing from Ember, use `"base": "none"` (aliases: `"blank"`, `"raw"`, `"scratch"`) or `"from_scratch": true`. Unspecified fields start from the neutral `blank_palette()` grayscale defaults, and scratch mode still applies every color you provide.
+- `base` is optional. When provided it accepts any built-in theme id or name (case-insensitive), and omitted colors inherit from that base palette. When omitted (or set to an unknown value), the theme starts from the neutral `blank_palette()` grayscale defaults instead of inheriting Ember Darkroom, so every color you omit stays neutral and every color you provide is applied directly.
+- The explicit scratch markers `"base": "none"` (aliases: `"blank"`, `"raw"`, `"scratch"`) and `"from_scratch": true` remain supported and select the same neutral starting point.
 - `colors` accepts every Palette field name: `bg`, `sidebar_bg`, `trail_bg`, `ribbon_bg`, `header_bg`, `cursor_line_bg`, `selection_bg`, `find_match_bg`, `lens_bg`, `hover_bg`, `active_pill_bg`, `sidebar_active_bg`, `sidebar_sel_bg`, `border`, `border_bright`, `scope_rail`, `scope_rail_hot`, `fg`, `fg_muted`, `fg_dim`, `fg_faint`, `line_no`, `line_no_active`, `accent`, `accent_soft`, `accent_fg`, `brass`, `sage`, `warning`, `danger`, `syn_keyword`, `syn_control`, `syn_function`, `syn_type`, `syn_string`, `syn_number`, `syn_const`, `syn_prop`, `syn_comment`, `syn_op`, `syn_punct`, and `syn_plain`. You can also place the same keys at the top level or group them under `ui` and `syntax`. Short aliases such as `keyword`, `function`, `type`, `string`, `number`, `constant`, `field`, `comment`, `operator`, `punctuation`, and `variable` are accepted too.
 - Colors accept `#rgb`, `#rrggbb`, or `#rrggbbaa` (alpha is ignored).
 - Setting `accent` also updates `syn_control` unless `control` is overridden separately. Unknown keys are ignored, so extra metadata is safe.
 
-Copyable starting points live at `design/custom-theme.example.json` (built-in base inheritance) and `design/scratch-theme.example.json` (full from-scratch palette).
+Copyable starting points live at `design/custom-theme.example.json` (optional built-in base inheritance) and `design/scratch-theme.example.json` (a complete base-free palette).
 
 ## Prerequisites & package resolution
 
@@ -303,7 +303,7 @@ Switching focus never hides the sidebar; an accent `● focus` badge marks sideb
 | Key | Action |
 |---|---|
 | `Ctrl+O` / `Alt+e` / `F6` | Toggle keyboard focus between sidebar and code (shows sidebar if hidden) |
-| `Ctrl+T` / `Ctrl+Backtick` | Toggle the integrated terminal panel (when focused, hides it; otherwise focuses it and starts a shell if needed) |
+| `Ctrl+T` / `Ctrl+Backtick` | Toggle the integrated terminal panel (works both to open/focus it and to hide it while the terminal is focused, starting a shell if needed) |
 | `Ctrl+Shift+Backtick` | Restart the integrated terminal shell in place |
 | `Alt+E` | Leave terminal focus and return to the editor (also toggles sidebar/code focus elsewhere) |
 | `Alt+Left` / `Alt+Right` | Focus sidebar / focus code directionally |
@@ -345,7 +345,21 @@ Open with **`F1`**, **`Ctrl+Shift+P`**, or **`Alt+X`** (or any time via `App` co
 | Click a row / click outside | Run clicked command / dismiss palette without running (cancels theme preview and restores the committed theme) |
 | `Esc` | Dismiss palette (cancels theme preview and restores the committed theme) |
 
-Included commands cover IntelliSense completion, hover docs, go to definition, next diagnostic, and LSP restart; sidebar focus/visibility/refresh; Quick Open; Find and Replace; HTML Close Tag; new/save/close file; toggle line comment; duplicate line/selection; undo/redo; select all; indent/outdent; next/previous buffer; and Quit Gruv.
+Included commands cover IntelliSense completion, hover docs, go to definition, next diagnostic, and LSP restart; sidebar focus/visibility/refresh; Quick Open; Find and Replace; HTML Close Tag; new/save/close file; toggle line comment; duplicate line/selection; undo/redo; select all; indent/outdent; next/previous buffer; terminal toggle/restart; Show All Keybindings; Edit Keybindings; and Quit Gruv.
+
+### Keybindings
+
+| Key / Mouse | Action |
+|---|---|
+| `F8` or `View: Show All Keybindings` | Open the scrollable keybindings viewer (the same command palette entry works by keyboard or click) |
+| `F9` or `App: Edit Keybindings` | Open the keybindings editor for the same registry, including terminal commands |
+| `↑` `↓` / `Ctrl+P` / `Ctrl+N` / `PgUp` `PgDn` / mouse wheel | Move through the shortcut list, scrolling it into view; click a row to select |
+| `Enter` (edit mode) | Capture the next chord sent to the selected entry (`Ctrl`/`Alt`/`Super` or a function key is required; `Esc` cancels capture) |
+| `Delete` / `Backspace` (edit mode) | Unbind the selected entry |
+| `r` (edit mode) | Restore the selected entry's default shortcut |
+| `Esc` | Close capture first, then the overlay; clicking outside the box closes it |
+
+Remapping a shortcut updates dispatch immediately, refreshes Command Palette hints, and clears conflicting bindings. Overrides persist in `$XDG_CONFIG_HOME/gruv/keybindings.json` (or `~/.config/gruv/keybindings.json` / `%APPDATA%\gruv\keybindings.json` / `.gruv/keybindings.json`; override with `GRUV_KEYBINDINGS_FILE`) and load on the next launch.
 
 ### LSP IntelliSense, diagnostics & docs
 
@@ -458,6 +472,7 @@ gruv/
 │   ├── cli.blood                  CLI parsing, help/info/themes output, and release updater
 │   ├── commands.blood             Command Palette
 │   ├── icons.blood                Nerd Font icon mapping
+│   ├── keybinds.blood             Remappable shortcut registry, viewer/editor, persistence
 │   ├── langs.blood                language registry
 │   ├── lex_custom.blood           custom per-line lexer
 │   ├── lsp.blood                  LSP specs and local IntelliSense
@@ -479,6 +494,7 @@ gruv/
 │   ├── cli_tests.blood
 │   ├── features_tests.blood
 │   ├── icons_tests.blood
+│   ├── keybind_tests.blood
 │   ├── langs_tests.blood
 │   ├── paint_tests.blood
 │   ├── reload_tests.blood
@@ -511,14 +527,16 @@ gruv/
 | `src/selection.blood` | Target-selection helpers for Thumb Layer verbs, language-aware line/block comment toggling |
 | `src/paint.blood` | Direct `terminal.Grid` painting: sidebar, Trail Bar, context air, Spine + scope rail, code + syntax spans, integrated terminal panel, Ribbon |
 | `src/palette.blood` | `Palette` color tokens, default `Palette {}` (Ember Darkroom), and `syntax.Tone` → style mapping |
-| `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading (base inheritance and from-scratch mode), live palette preview/commit/cancel helpers |
+| `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading (optional base inheritance and neutral base-free default), live palette preview/commit/cancel helpers |
 | `src/session.blood` | Session JSON schema, config path resolution, save/restore of theme, open buffers, active tab, cursor/view and sidebar state (persists committed theme during previews) |
 | `src/autoclose.blood` | Pair/quote auto-closing, type-over, selection wrapping, pair Backspace, smart `Enter`, HTML tag closing & void-tag rules |
 | `src/lsp.blood` | Multi-language server mapping & binary lookup (with fallbacks), local IntelliSense candidates from the language registry, completion filtering/acceptance, hover/diagnostic UI state |
 | `src/lsp_client.blood` | Non-blocking stdio LSP client: JSON-RPC framing, UTF-16 position & URI helpers, lifecycle, `didOpen`/`didChange`, semantic-token retrieval for Prism, completion/hover/definition responses, diagnostics |
 | `src/semantic.blood` | LSP semantic-token legend mapping (standard, PrismX/Facet, future-name fallbacks), UTF-8/UTF-16/UTF-32 decoding, line lookup, and overlay over fallback syntax spans |
-| `src/commands.blood` | Command Palette catalog, subsequence scoring, open/close, live theme preview sync, keyboard & execution dispatch |
+| `src/commands.blood` | Command Palette catalog, subsequence scoring, open/close, live theme preview sync, keyboard & execution dispatch, live keybind hints |
+| `src/keybinds.blood` | Remappable keybind registry, chord parsing/formatting, viewer/editor state, mouse/keyboard navigation, rebound dispatch matching, JSON persistence |
 | `src/term_panel.blood` | Integrated terminal: `TermHost` PTY lifecycle, shell resolution, VT snapshot painting, terminal key/mouse encoding, panel geometry and `App` terminal state |
+| `tests/keybind_tests.blood` | Keybind registry coverage (terminal and keybind commands), palette launch, painted viewer/editor, rebind/unbind/reset persistence, mouse navigation, Ctrl+T terminal hide/open and terminal command dispatch |
 | `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` and Prism handshake/completion/hover/definition/diagnostics roundtrips, HTML burst Enter |
 | `tests/langs_tests.blood` | Language registry tests: 84-language uniqueness, path detection, Prism family metadata/icons/LSP specs, custom lexer tones/state, comment markers & block toggling, completion keywords |
 | `tests/reload_tests.blood` | External disk-change polling, clean reload with caret preservation, dirty conflict retention, and stamp sync tests |

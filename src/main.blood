@@ -59,6 +59,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     app.resize(rt.cols.to_u64(), rt.rows.to_u64())
 
     let restored = app.load_session_at_start()
+    let _ = app.load_keybindings_at_start()
     let startup_args: Vec<str> = Vec.new<str>()
     if !target.is_empty() {
         startup_args.push(target.clone())

@@ -74,6 +74,9 @@ pub fn paint(mut g: terminal.Grid, a: App) {
     if a.cmd_open {
         paint_command_palette_box(mut g, a, width, height)
     }
+    if a.kb_open {
+        paint_keybind_overlay(mut g, a, width, height)
+    }
     place_cursor(mut g, a, ex, height)
 }
 
@@ -110,7 +113,11 @@ priv fn paint_sidebar(mut g: terminal.Grid, a: App, sw: u64, height: u64) {
         }
     } else {
         put_ch(mut g, 2, 1, "EXPLORER", sty_bold(p.fg_dim, p.sidebar_bg))
-        put_ch(mut g, sw - 6, 1, "ctrl+o", sty(p.fg_faint, p.sidebar_bg))
+        let focus_hint = keybind_primary_hint(a, "sidebar_focus_toggle")
+        let fhw = std.text.str_width(focus_hint)
+        if fhw > 0u64 && sw > fhw + 2u64 {
+            put_ch(mut g, sw - fhw - 1u64, 1, focus_hint, sty(p.fg_faint, p.sidebar_bg))
+        }
     }
     if a.side_delete_armed && sw > 16 {
         let msg = "del again?"
@@ -483,6 +490,17 @@ priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
         let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "command palette:  type to filter  ↑↓ select  Enter run  Esc cancel", sty(p.accent_soft, p.ribbon_bg))
         return
     }
+    if a.kb_open {
+        let msg = if a.kb_capture {
+            "keybindings:  press the new shortcut  ·  Esc cancels"
+        } else if a.kb_edit {
+            "keybindings edit:  ↑↓ select  ·  Enter rebind  ·  Del unbind  ·  r reset  ·  Esc close"
+        } else {
+            "keybindings:  ↑↓/PgUp/PgDn scroll  ·  Esc close"
+        }
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, msg, sty(p.accent_soft, p.ribbon_bg))
+        return
+    }
     if a.lens_open {
         let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "open file lens:  type to search project  ↑↓ select  Enter open  Esc cancel", sty(p.accent_soft, p.ribbon_bg))
         return
@@ -526,10 +544,16 @@ priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
     }
 
     if a.term_open && a.term_focus {
+        let toggle_hint = keybind_primary_hint(a, "terminal_toggle")
+        let restart_hint = keybind_primary_hint(a, "terminal_restart")
+        let leave_hint = keybind_primary_hint(a, "terminal_leave")
+        let hide_txt = if toggle_hint.is_empty() { "hides" } else { "${toggle_hint} hides" }
         let msg = if a.term_exited {
-            "terminal ${a.term_exit_label}: ctrl+shift+backtick restarts · ctrl+t/ctrl+backtick hides"
+            let restart_txt = if restart_hint.is_empty() { "restarts" } else { "${restart_hint} restarts" }
+            "terminal ${a.term_exit_label}: ${restart_txt} · ${hide_txt}"
         } else {
-            "terminal ${a.term_shell_label}: type to shell · ctrl+t/ctrl+backtick hides · alt+e returns to code"
+            let leave_txt = if leave_hint.is_empty() { "" } else { " · ${leave_hint} returns to code" }
+            "terminal ${a.term_shell_label}: type to shell · ${hide_txt}${leave_txt}"
         }
         let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, msg, sty(p.accent_soft, p.ribbon_bg))
         paint_ribbon_status(mut g, a, width, ry)
@@ -548,9 +572,20 @@ priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
             put_ch(mut g, nx, ry, pos_label, sty(p.fg, p.ribbon_bg))
         }
         let hints = if a.thumb_active {
-            "alt+w more  alt+s shrink  alt+d cut  alt+c change  alt+y yank  alt+p paste"
+            let grow = keybind_primary_hint(a, "grow_target")
+            let shrink = keybind_primary_hint(a, "shrink_target")
+            let cut = keybind_primary_hint(a, "cut_target")
+            let change = keybind_primary_hint(a, "change_target")
+            let yank = keybind_primary_hint(a, "yank")
+            let paste = keybind_primary_hint(a, "target_paste")
+            "${grow} more  ${shrink} shrink  ${cut} cut  ${change} change  ${yank} yank  ${paste} paste"
         } else {
-            "f1 palette  ctrl+space complete  ctrl+k docs  ctrl+f find  ctrl+o files"
+            let pal = keybind_primary_hint(a, "cmd_palette")
+            let comp = keybind_primary_hint(a, "completion")
+            let docs = keybind_primary_hint(a, "hover")
+            let find = keybind_primary_hint(a, "find")
+            let files = keybind_primary_hint(a, "sidebar_focus_toggle")
+            "${pal} palette  ${comp} complete  ${docs} docs  ${find} find  ${files} files"
         }
         let hx = nx + std.text.str_width(pos_label) + 4
         let hw = std.text.str_width(hints)
@@ -558,7 +593,10 @@ priv fn paint_ribbon(mut g: terminal.Grid, a: App, width: u64, ry: u64) {
             let _ = terminal.put_str_clipped(mut g, hx, ry, width - hx, hints, sty(p.fg_dim, p.ribbon_bg))
         }
     } else {
-        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "ctrl+o files   ctrl+p open file   ctrl+q quit", sty(p.fg_muted, p.ribbon_bg))
+        let files = keybind_primary_hint(a, "sidebar_focus_toggle")
+        let open = keybind_primary_hint(a, "quick_open")
+        let quit = keybind_primary_hint(a, "quit")
+        let _ = terminal.put_str_clipped(mut g, 1, ry, width - 2, "${files} files   ${open} open file   ${quit} quit", sty(p.fg_muted, p.ribbon_bg))
     }
     paint_ribbon_status(mut g, a, width, ry)
 }
@@ -653,6 +691,7 @@ priv fn paint_lens(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
 priv fn place_cursor(mut g: terminal.Grid, a: App, ex: u64, height: u64) {
     if height < 2 { return }
     let width = std.num.min<u64>(a.cols, g.cols)
+    if a.kb_open { return }
     if a.cmd_open && width >= 20 {
         let geom = palette_box_geom(width, height)
         let qw = std.text.str_width(a.cmd_query)
@@ -841,6 +880,71 @@ fn hover_box_width(lines: Vec<str>, nlines: u64) -> u64 {
     }
     let cap = 74
     if mw > cap { cap } else { mw }
+}
+
+fn paint_keybind_overlay(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {
+    let p = a.palette.clone()
+    if cols < 20 || rows < 8 { return }
+    let geom = keybind_box_geom(cols, rows)
+    let bx = geom.0
+    let by = geom.1
+    let bw = geom.2
+    let bh = geom.3
+    if bw < 16 || bh < 5 { return }
+    let title = if a.kb_edit { " keybindings · edit " } else { " keybindings " }
+    draw_float_box(mut g, p, bx, by, bw, bh, title)
+
+    if !a.kb_status.is_empty() {
+        let sf = if a.kb_capture { p.warning } else { p.accent_soft }
+        let _ = terminal.put_str_clipped(mut g, bx + 2, by + 1, bw - 4, a.kb_status, sty(sf, p.lens_bg))
+    } else {
+        put_ch(mut g, bx + 2, by + 1, "action", sty_bold(p.fg_dim, p.lens_bg))
+        let hw = std.text.str_width("shortcut")
+        if bw > hw + 6 {
+            put_ch(mut g, bx + bw - hw - 2, by + 1, "shortcut", sty_bold(p.fg_dim, p.lens_bg))
+        }
+    }
+
+    let max_vis = if bh > 4u64 { bh - 4u64 } else { 0u64 }
+    let r: u64 = 0
+    while r < max_vis {
+        let idx = a.kb_scroll + r
+        let yy = by + 3u64 + r
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, p.lens_bg)
+        if idx >= a.keybinds.len() { r += 1; continue }
+        let e = a.keybinds[idx]
+        let sel = idx == a.kb_sel
+        let rbg = if sel { p.sidebar_sel_bg } else { p.lens_bg }
+        fill_bg(mut g, bx + 1, yy, bw - 2, 1, rbg)
+        if sel { put_ch(mut g, bx + 1, yy, "▎", sty(if a.kb_capture { p.warning } else { p.accent }, rbg)) }
+        let tag = "[${e.group}]"
+        let _ = terminal.put_str_clipped(mut g, bx + 3, yy, 11, tag, sty(if sel { p.accent } else { p.accent_soft }, rbg))
+        let chord = if e.chord.is_empty() { "unbound" } else { e.chord.clone() }
+        let cw = std.num.min<u64>(std.text.str_width(chord), bw / 3)
+        let chord_x = bx + bw - cw - 2
+        let _ = terminal.put_str_clipped(mut g, chord_x, yy, cw, chord, sty(if e.chord.is_empty() { p.fg_faint } else if sel { p.fg } else { p.fg_muted }, rbg))
+        let title_x = bx + 15
+        let title_w = if chord_x > title_x + 2 { chord_x - title_x - 2 } else { 1 }
+        let _ = terminal.put_str_clipped(mut g, title_x, yy, title_w, e.title, sty(if sel { p.fg } else { p.fg_muted }, rbg))
+        r += 1
+    }
+    let foot = if a.kb_capture {
+        " press keys · Esc cancel "
+    } else if a.kb_edit {
+        " ↑↓ select · Enter rebind · Del unbind · r reset · Esc close "
+    } else {
+        " ↑↓/PgUp/PgDn scroll · Esc close "
+    }
+    let fw = std.text.str_width(foot)
+    if fw + 6 < bw {
+        let _ = terminal.put_str_clipped(mut g, bx + bw - fw - 3, by + bh - 1, fw, foot, sty(p.fg_faint, p.lens_bg))
+    }
+    let noun = if a.keybinds.len() == 1 { "shortcut" } else { "shortcuts" }
+    let count = " ${a.keybinds.len()} ${noun} "
+    let cw2 = std.text.str_width(count)
+    if cw2 + fw + 8 < bw {
+        let _ = terminal.put_str_clipped(mut g, bx + 2, by + bh - 1, cw2, count, sty(p.fg_faint, p.lens_bg))
+    }
 }
 
 fn paint_command_palette_box(mut g: terminal.Grid, a: App, cols: u64, rows: u64) {

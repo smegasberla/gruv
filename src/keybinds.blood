@@ -1,0 +1,547 @@
+namespace gruv
+
+/// One remappable shortcut entry. Multiple entries may share an action (aliases).
+pub struct KeybindEntry {
+    pub id: str
+    pub action: str
+    pub title: str
+    pub group: str
+    pub chord: str
+    pub default_chord: str
+    pub key_code: u32 = 0
+    pub key_mods: u8 = 0
+}
+
+@derive(std.Json)
+pub struct KeybindOverride {
+    pub id: str
+    pub chord: str
+}
+
+@derive(std.Json)
+pub struct KeybindOverrides {
+    pub version: u64 = 1
+    pub bindings: Vec<KeybindOverride> = []
+}
+
+priv const CHORD_MOD_MASK: u8 = terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT | terminal.MOD_SUPER
+
+priv struct KeybindSeed {
+    id: str
+    action: str
+    title: str
+    group: str
+    chord: str
+}
+
+priv fn mk_keybind(s: KeybindSeed) -> KeybindEntry {
+    let parsed = parse_chord(s.chord)
+    KeybindEntry {
+        id: s.id.clone(),
+        action: s.action.clone(),
+        title: s.title.clone(),
+        group: s.group.clone(),
+        chord: s.chord.clone(),
+        default_chord: s.chord.clone(),
+        key_code: parsed.0,
+        key_mods: parsed.1,
+    }
+}
+
+pub fn default_keybinds() -> Vec<KeybindEntry> {
+    let out: Vec<KeybindEntry> = []
+    out.push(mk_keybind(KeybindSeed { id: "palette.f1", action: "cmd_palette", title: "View: Open Command Palette (F1)", group: "View", chord: "f1" }))
+    out.push(mk_keybind(KeybindSeed { id: "palette.ctrl_shift_p", action: "cmd_palette", title: "View: Open Command Palette (Ctrl+Shift+P)", group: "View", chord: "ctrl+shift+p" }))
+    out.push(mk_keybind(KeybindSeed { id: "palette.alt_x", action: "cmd_palette", title: "View: Open Command Palette (Alt+X)", group: "View", chord: "alt+x" }))
+    out.push(mk_keybind(KeybindSeed { id: "keybinds.show", action: "show_keybinds", title: "View: Show All Keybindings", group: "View", chord: "f8" }))
+    out.push(mk_keybind(KeybindSeed { id: "keybinds.edit", action: "edit_keybinds", title: "App: Edit Keybindings", group: "App", chord: "f9" }))
+    out.push(mk_keybind(KeybindSeed { id: "app.quit", action: "quit", title: "App: Quit Gruv", group: "App", chord: "ctrl+q" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.toggle_ctrl_t", action: "terminal_toggle", title: "Terminal: Toggle Panel (Ctrl+T)", group: "Terminal", chord: "ctrl+t" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.toggle_backtick", action: "terminal_toggle", title: "Terminal: Toggle Panel (Ctrl+Backtick)", group: "Terminal", chord: "ctrl+backtick" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.restart", action: "terminal_restart", title: "Terminal: Restart Shell", group: "Terminal", chord: "ctrl+shift+backtick" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.leave", action: "terminal_leave", title: "Terminal: Return to Code", group: "Terminal", chord: "alt+e" }))
+    out.push(mk_keybind(KeybindSeed { id: "terminal.paste", action: "terminal_paste", title: "Terminal: Paste Clipboard", group: "Terminal", chord: "ctrl+shift+v" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.focus_ctrl_o", action: "sidebar_focus_toggle", title: "View: Toggle Sidebar Focus (Ctrl+O)", group: "View", chord: "ctrl+o" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.focus_f6", action: "sidebar_focus_toggle", title: "View: Toggle Sidebar Focus (F6)", group: "View", chord: "f6" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.focus_alt_e", action: "sidebar_focus_toggle", title: "View: Toggle Sidebar Focus (Alt+E)", group: "View", chord: "alt+e" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.toggle", action: "sidebar_toggle", title: "View: Toggle Sidebar Visibility", group: "View", chord: "f2" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.focus_left", action: "sidebar_focus", title: "View: Focus Sidebar (Alt+Left)", group: "View", chord: "alt+left" }))
+    out.push(mk_keybind(KeybindSeed { id: "editor.focus_right", action: "focus_editor", title: "View: Focus Code (Alt+Right)", group: "View", chord: "alt+right" }))
+    out.push(mk_keybind(KeybindSeed { id: "file.quick_open", action: "quick_open", title: "File: Quick Open File", group: "File", chord: "ctrl+p" }))
+    out.push(mk_keybind(KeybindSeed { id: "file.new", action: "new_file", title: "File: New File…", group: "File", chord: "ctrl+n" }))
+    out.push(mk_keybind(KeybindSeed { id: "file.save", action: "save", title: "File: Save Current File", group: "File", chord: "ctrl+s" }))
+    out.push(mk_keybind(KeybindSeed { id: "file.close", action: "close_buffer", title: "File: Close Current Buffer", group: "File", chord: "ctrl+w" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.new_file_here", action: "sidebar_new_file", title: "Sidebar: New File Here (Insert)", group: "File", chord: "insert" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.rename", action: "sidebar_rename", title: "Sidebar: Rename File", group: "View", chord: "f4" }))
+    out.push(mk_keybind(KeybindSeed { id: "sidebar.refresh", action: "sidebar_refresh", title: "Sidebar: Refresh File Tree", group: "View", chord: "f5" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.find", action: "find", title: "Edit: Find and Replace", group: "Edit", chord: "ctrl+f" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.find_next", action: "find_next", title: "Edit: Find Next Match", group: "Edit", chord: "f3" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.completion", action: "completion", title: "Code: IntelliSense Completion", group: "LSP", chord: "ctrl+space" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.hover", action: "hover", title: "Code: Show Hover Documentation", group: "LSP", chord: "ctrl+k" }))
+    out.push(mk_keybind(KeybindSeed { id: "lsp.definition", action: "definition", title: "Code: Go to Definition", group: "LSP", chord: "f12" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.undo", action: "undo", title: "Edit: Undo", group: "Edit", chord: "ctrl+z" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.redo", action: "redo", title: "Edit: Redo", group: "Edit", chord: "ctrl+y" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.redo_shift", action: "redo", title: "Edit: Redo (Ctrl+Shift+Z)", group: "Edit", chord: "ctrl+shift+z" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.select_all", action: "select_all", title: "Edit: Select All", group: "Edit", chord: "ctrl+a" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.duplicate", action: "duplicate", title: "Edit: Duplicate Line or Selection", group: "Edit", chord: "ctrl+d" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.comment", action: "comment", title: "Edit: Toggle Line Comment", group: "Edit", chord: "ctrl+/" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.copy", action: "copy", title: "Edit: Copy", group: "Edit", chord: "ctrl+c" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.cut", action: "cut", title: "Edit: Cut", group: "Edit", chord: "ctrl+x" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.paste", action: "paste", title: "Edit: Paste", group: "Edit", chord: "ctrl+v" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.delete_word_back", action: "delete_word_back", title: "Edit: Delete Previous Word", group: "Edit", chord: "ctrl+backspace" }))
+    out.push(mk_keybind(KeybindSeed { id: "edit.delete_word_fwd", action: "delete_word_fwd", title: "Edit: Delete Next Word", group: "Edit", chord: "ctrl+delete" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.grow", action: "grow_target", title: "Edit: Widen Target", group: "Edit", chord: "alt+w" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.shrink_w", action: "shrink_target", title: "Edit: Shrink Target (Alt+Shift+W)", group: "Edit", chord: "alt+shift+w" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.shrink_s", action: "shrink_target", title: "Edit: Shrink Target (Alt+S)", group: "Edit", chord: "alt+s" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.yank", action: "yank", title: "Edit: Yank Target", group: "Edit", chord: "alt+y" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.cut", action: "cut_target", title: "Edit: Cut Target (Alt+D)", group: "Edit", chord: "alt+d" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.change", action: "change_target", title: "Edit: Change Target", group: "Edit", chord: "alt+c" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.paste", action: "target_paste", title: "Edit: Paste Clipboard (Alt+P)", group: "Edit", chord: "alt+p" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.rename", action: "rename_symbol", title: "Edit: Rename Identifier in File", group: "Edit", chord: "alt+r" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.move_up", action: "move_line_up", title: "Edit: Move Line Up", group: "Edit", chord: "alt+up" }))
+    out.push(mk_keybind(KeybindSeed { id: "thumb.move_down", action: "move_line_down", title: "Edit: Move Line Down", group: "Edit", chord: "alt+down" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.next_alt_tab", action: "next_buffer", title: "View: Next Buffer (Alt+Tab)", group: "View", chord: "alt+tab" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.prev_alt_shift_tab", action: "prev_buffer", title: "View: Previous Buffer (Alt+Shift+Tab)", group: "View", chord: "alt+shift+tab" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.next_ctrl_tab", action: "next_buffer", title: "View: Next Buffer (Ctrl+Tab)", group: "View", chord: "ctrl+tab" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.prev_ctrl_shift_tab", action: "prev_buffer", title: "View: Previous Buffer (Ctrl+Shift+Tab)", group: "View", chord: "ctrl+shift+tab" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.next_page_down", action: "next_buffer", title: "View: Next Buffer (Ctrl+PageDown)", group: "View", chord: "ctrl+pagedown" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.prev_page_up", action: "prev_buffer", title: "View: Previous Buffer (Ctrl+PageUp)", group: "View", chord: "ctrl+pageup" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.next_shift_page_down", action: "next_buffer", title: "View: Next Buffer (Ctrl+Shift+PageDown)", group: "View", chord: "ctrl+shift+pagedown" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.prev_shift_page_up", action: "prev_buffer", title: "View: Previous Buffer (Ctrl+Shift+PageUp)", group: "View", chord: "ctrl+shift+pageup" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.next_bracket", action: "next_buffer", title: "View: Next Buffer (Alt+])", group: "View", chord: "alt+]" }))
+    out.push(mk_keybind(KeybindSeed { id: "view.prev_bracket", action: "prev_buffer", title: "View: Previous Buffer (Alt+[)", group: "View", chord: "alt+[" }))
+    out.push(mk_keybind(KeybindSeed { id: "theme.next", action: "next_theme", title: "Theme: Next Theme", group: "Theme", chord: "" }))
+    out.push(mk_keybind(KeybindSeed { id: "theme.reload", action: "reload_themes", title: "Theme: Reload Custom Themes", group: "Theme", chord: "" }))
+    out.push(mk_keybind(KeybindSeed { id: "lsp.next_diagnostic", action: "next_diagnostic", title: "Code: Jump to Next Diagnostic", group: "LSP", chord: "" }))
+    out.push(mk_keybind(KeybindSeed { id: "html.close_tag", action: "close_tag", title: "HTML: Close Tag at Cursor", group: "HTML", chord: "" }))
+    out
+}
+
+priv fn canonical_mods(mods: u8) -> u8 {
+    let m = mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT)
+    if (mods & (terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META)) != 0u8 {
+        m = m | terminal.MOD_SUPER
+    }
+    m
+}
+
+pub fn normalize_key_code(code: u32) -> u32 {
+    if code >= 65u32 && code <= 90u32 { return code + 32u32 }
+    if code == 31u32 || code == 95u32 { return '/' }
+    if code == 8u32 { return terminal.KEY_BACKSPACE }
+    if code == 13u32 { return terminal.KEY_ENTER }
+    code
+}
+
+priv fn key_code_from_name(raw: str, low: str) -> u32 {
+    if raw.len() == 1u64 {
+        let b = raw.byte(0)
+        if b >= 'A' && b <= 'Z' { return (b + 32u8).to_u32() }
+        return b.to_u32()
+    }
+    if low == "backtick" || low == "grave" { return '`' }
+    if low == "space" { return 32u32 }
+    if low == "enter" || low == "return" { return terminal.KEY_ENTER }
+    if low == "tab" { return terminal.KEY_TAB }
+    if low == "escape" || low == "esc" { return terminal.KEY_ESCAPE }
+    if low == "backspace" { return terminal.KEY_BACKSPACE }
+    if low == "delete" || low == "del" { return terminal.KEY_DELETE }
+    if low == "insert" || low == "ins" { return terminal.KEY_INSERT }
+    if low == "up" || low == "arrowup" { return terminal.KEY_UP }
+    if low == "down" || low == "arrowdown" { return terminal.KEY_DOWN }
+    if low == "left" || low == "arrowleft" { return terminal.KEY_LEFT }
+    if low == "right" || low == "arrowright" { return terminal.KEY_RIGHT }
+    if low == "home" { return terminal.KEY_HOME }
+    if low == "end" { return terminal.KEY_END }
+    if low == "pageup" || low == "pgup" { return terminal.KEY_PAGE_UP }
+    if low == "pagedown" || low == "pgdn" { return terminal.KEY_PAGE_DOWN }
+    if low == "slash" { return '/' }
+    if low == "minus" { return '-' }
+    if low == "equals" || low == "plus" { return '=' }
+    if low == "comma" { return ',' }
+    if low == "period" || low == "dot" { return '.' }
+    if low == "semicolon" { return ';' }
+    if low == "quote" { return '\'' }
+    if low == "leftbracket" || low == "bracketleft" { return '[' }
+    if low == "rightbracket" || low == "bracketright" { return ']' }
+    if low == "backslash" { return '\\' }
+    if low.starts_with("f") && low.len() >= 2u64 && low.len() <= 3u64 {
+        let n: u64 = 0
+        let ok = true
+        for i in 1..low.len() {
+            let c = low.byte(i)
+            if c >= '0' && c <= '9' {
+                n = n * 10u64 + (c - '0').to_u64()
+            } else {
+                ok = false
+            }
+        }
+        if ok && n >= 1u64 && n <= 35u64 {
+            return fkey(n)
+        }
+    }
+    0u32
+}
+
+/// Parses a canonical chord text such as `ctrl+shift+p` into a key code and modifier mask.
+pub fn parse_chord(text: str) -> (u32, u8) {
+    let mods: u8 = 0u8
+    let code: u32 = 0u32
+    let parts = text.trim().split("+")
+    for part in parts {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        let low = ascii_lower_copy(p)
+        if low == "ctrl" || low == "control" {
+            mods = mods | terminal.MOD_CTRL
+        } else if low == "alt" || low == "option" {
+            mods = mods | terminal.MOD_ALT
+        } else if low == "shift" {
+            mods = mods | terminal.MOD_SHIFT
+        } else if low == "super" || low == "cmd" || low == "meta" || low == "hyper" {
+            mods = mods | terminal.MOD_SUPER
+        } else {
+            code = key_code_from_name(p, low)
+        }
+    }
+    (code, mods)
+}
+
+priv fn key_name_from_code(code: u32) -> str {
+    if code >= 97u32 && code <= 122u32 { return std.text.from_scalar(code) }
+    if code >= 48u32 && code <= 57u32 { return std.text.from_scalar(code) }
+    if code == 32u32 { return "space" }
+    if code == 13u32 || code == terminal.KEY_ENTER { return "enter" }
+    if code == terminal.KEY_TAB { return "tab" }
+    if code == terminal.KEY_ESCAPE { return "escape" }
+    if code == terminal.KEY_BACKSPACE { return "backspace" }
+    if code == terminal.KEY_DELETE { return "delete" }
+    if code == terminal.KEY_INSERT { return "insert" }
+    if code == terminal.KEY_UP { return "up" }
+    if code == terminal.KEY_DOWN { return "down" }
+    if code == terminal.KEY_LEFT { return "left" }
+    if code == terminal.KEY_RIGHT { return "right" }
+    if code == terminal.KEY_HOME { return "home" }
+    if code == terminal.KEY_END { return "end" }
+    if code == terminal.KEY_PAGE_UP { return "pageup" }
+    if code == terminal.KEY_PAGE_DOWN { return "pagedown" }
+    if code >= fkey(1) && code <= fkey(35) {
+        let n = (code - fkey(1)).to_u64() + 1u64
+        return "f${n}"
+    }
+    if code == '`' { return "backtick" }
+    if code == '+' { return "plus" }
+    if code >= 33u32 && code <= 126u32 { return std.text.from_scalar(code) }
+    "key${code}"
+}
+
+/// Formats a key event as a canonical chord string, or empty when the key is unusable.
+pub fn chord_from_event(code: u32, mods: u8) -> str {
+    if code == 0u32 { return "" }
+    let ncode = normalize_key_code(code)
+    let m = canonical_mods(mods)
+    let out = ""
+    if (m & terminal.MOD_CTRL) != 0u8 { out.push("ctrl+") }
+    if (m & terminal.MOD_ALT) != 0u8 { out.push("alt+") }
+    if (m & terminal.MOD_SHIFT) != 0u8 { out.push("shift+") }
+    if (m & terminal.MOD_SUPER) != 0u8 { out.push("super+") }
+    out.push(key_name_from_code(ncode))
+    out
+}
+
+priv fn entry_matches_key(e: KeybindEntry, code: u32, mods: u8) -> bool {
+    if e.key_code == 0u32 || e.chord.is_empty() { return false }
+    if e.key_mods != canonical_mods(mods) { return false }
+    let nc = normalize_key_code(code)
+    if e.key_code == nc { return true }
+    if (e.key_code == 13u32 || e.key_code == terminal.KEY_ENTER) && (nc == 13u32 || nc == terminal.KEY_ENTER) { return true }
+    false
+}
+
+/// True when any entry bound to `action` matches this key chord.
+pub fn keybind_matches(a: App, action: str, code: u32, mods: u8) -> bool {
+    for e in a.keybinds {
+        if e.action != action { continue }
+        if e.key_code == '/' && action == "comment" && (mods & terminal.MOD_CTRL) != 0u8 && (code == '/' || code == '_' || code == 31u32) {
+            return true
+        }
+        if entry_matches_key(e, code, mods) { return true }
+    }
+    false
+}
+
+/// Compact chord list for an action, used by palette hints and the overlay.
+pub fn keybind_hint(a: App, action: str) -> str {
+    let out = ""
+    for e in a.keybinds {
+        if e.action != action || e.chord.is_empty() { continue }
+        if out.len() > 0u64 { out.push(" / ") }
+        out.push(e.chord)
+    }
+    if out.is_empty() { return "unbound" }
+    out
+}
+
+/// First bound chord for an action, or empty when the action is unbound.
+pub fn keybind_primary_hint(a: App, action: str) -> str {
+    for e in a.keybinds {
+        if e.action == action && !e.chord.is_empty() { return e.chord.clone() }
+    }
+    ""
+}
+
+pub fn keybind_index_by_id(a: App, id: str) -> i64 {
+    let i: u64 = 0
+    while i < a.keybinds.len() {
+        if a.keybinds[i].id == id { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+pub fn keybind_box_geom(cols: u64, rows: u64) -> (u64, u64, u64, u64) {
+    let bw = std.num.min<u64>(88, if cols > 6 { cols - 6 } else { 12 })
+    let max_h = if rows > 4 { rows - 4 } else { 6 }
+    let bh = std.num.min<u64>(20, max_h)
+    let bx = if cols > bw { (cols - bw) / 2 } else { 0 }
+    let by: u64 = 2
+    (bx, by, bw, bh)
+}
+
+pub fn keybind_list_rows(rows: u64) -> u64 {
+    let bh = keybind_box_geom(120, rows).3
+    if bh > 4u64 { bh - 4u64 } else { 1u64 }
+}
+
+priv fn keybind_scroll_sel(mut a: App) {
+    let max_vis = keybind_list_rows(a.rows)
+    if a.kb_sel < a.kb_scroll { a.kb_scroll = a.kb_sel }
+    if a.kb_sel >= a.kb_scroll + max_vis { a.kb_scroll = a.kb_sel + 1u64 - max_vis }
+    let n = a.keybinds.len()
+    let max_scroll = if n > max_vis { n - max_vis } else { 0u64 }
+    if a.kb_scroll > max_scroll { a.kb_scroll = max_scroll }
+}
+
+priv fn set_chord_at(mut a: App, idx: u64, chord: str) {
+    if idx >= a.keybinds.len() { return }
+    a.keybinds[idx].chord = chord.clone()
+    let parsed = parse_chord(chord)
+    a.keybinds[idx].key_code = parsed.0
+    a.keybinds[idx].key_mods = parsed.1
+}
+
+/// Keybinding overrides path, honoring GRUV_KEYBINDINGS_FILE and platform config dirs.
+pub fn keybindings_file_path(root: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("GRUV_KEYBINDINGS_FILE") is .Some(p) {
+        if !p.is_empty() { return p.clone() }
+    }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) {
+        if !x.is_empty() { return std.path.join(std.path.join(x, "gruv"), "keybindings.json") }
+    }
+    if std.sys.Env.var("APPDATA") is .Some(appdata) {
+        if !appdata.is_empty() { return std.path.join(std.path.join(appdata, "gruv"), "keybindings.json") }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return std.path.join(std.path.join(std.path.join(home, ".config"), "gruv"), "keybindings.json")
+        }
+    }
+    if !root.is_empty() { return std.path.join(std.path.join(root, ".gruv"), "keybindings.json") }
+    ""
+}
+
+pub fn App.save_keybindings(mut a: App) needs { std.sys.Fs } {
+    if a.keybind_path.is_empty() { return }
+    let overrides: Vec<KeybindOverride> = Vec.new<KeybindOverride>()
+    let i: u64 = 0
+    while i < a.keybinds.len() {
+        overrides.push(KeybindOverride { id: a.keybinds[i].id.clone(), chord: a.keybinds[i].chord.clone() })
+        i += 1
+    }
+    let state = KeybindOverrides { version: 1, bindings: move overrides }
+    let json = std.json.encode(state)
+    let path = a.keybind_path.clone()
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let res: Result<(), std.sys.IoError> = try std.sys.write_text(path, json)
+    match res {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+}
+
+pub fn App.load_keybindings_from(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+    a.keybind_path = path.clone()
+    let opt_text: Option<str> = try std.sys.Fs.read_text(path)
+    if opt_text is .Some(text) {
+        let decoded: Option<KeybindOverrides> = try std.json.decode<KeybindOverrides>(text)
+        if decoded is .Some(state) {
+            for rec in state.bindings {
+                let idx = keybind_index_by_id(a, rec.id)
+                if idx >= 0 { set_chord_at(mut a, idx.to_u64(), rec.chord) }
+            }
+            return true
+        }
+    }
+    let _ = path
+    false
+}
+
+pub fn App.load_keybindings_at_start(mut a: App) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = keybindings_file_path(a.sidebar.root)
+    if path.is_empty() { return false }
+    let loaded = a.load_keybindings_from(path)
+    let _ = loaded
+    loaded
+}
+
+pub fn App.open_keybind_overlay(mut a: App, edit_mode: bool) needs { std.sys.Fs } {
+    a.cancel_theme_preview()
+    a.close_completion()
+    a.cmd_open = false
+    a.lens_open = false
+    a.find_open = false
+    a.rename_open = false
+    a.side_prompt_mode = 0
+    a.hover_open = false
+    a.kb_open = true
+    a.kb_edit = edit_mode
+    a.kb_sel = 0u64
+    a.kb_scroll = 0u64
+    a.kb_capture = false
+    a.kb_status = ""
+    a.sidebar_focus = false
+    a.term_focus = false
+    a.status = ""
+    a.save_session()
+}
+
+priv fn valid_capture(code: u32, mods: u8) -> bool {
+    if code == 0u32 || code == terminal.KEY_ESCAPE { return false }
+    let m = canonical_mods(mods)
+    if (m & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0u8 { return true }
+    code >= fkey(1) && code <= fkey(35)
+}
+
+pub fn handle_keybind_overlay_key(mut a: App, code: u32, mods: u8) -> bool needs { std.sys.Fs } {
+    if !a.kb_open { return false }
+    let ctrl = (mods & terminal.MOD_CTRL) != 0u8
+    let alt = (mods & terminal.MOD_ALT) != 0u8
+    let extra = (mods & (terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META)) != 0u8
+    if a.kb_capture {
+        if code == terminal.KEY_ESCAPE {
+            a.kb_capture = false
+            a.kb_status = "rebind cancelled"
+            return false
+        }
+        if !valid_capture(code, mods) {
+            a.kb_status = "shortcut needs Ctrl/Alt/Super or a function key (Esc cancels)"
+            return false
+        }
+        if a.keybinds.is_empty() { a.kb_capture = false; return false }
+        let idx = std.num.min<u64>(a.kb_sel, a.keybinds.len() - 1u64)
+        let title = a.keybinds[idx].title.clone()
+        let target_id = a.keybinds[idx].id.clone()
+        let chord = chord_from_event(code, mods)
+        let cleared: u64 = 0
+        let i: u64 = 0
+        while i < a.keybinds.len() {
+            if i != idx && a.keybinds[i].chord == chord {
+                set_chord_at(mut a, i, "")
+                cleared += 1u64
+            }
+            i += 1
+        }
+        let _ = target_id
+        set_chord_at(mut a, idx, chord)
+        a.kb_capture = false
+        a.kb_status = if cleared > 0u64 {
+            "bound ${title} to ${chord} (cleared ${cleared} conflicting shortcut(s))"
+        } else {
+            "bound ${title} to ${chord}"
+        }
+        a.save_keybindings()
+        return false
+    }
+    if code == terminal.KEY_ESCAPE {
+        a.kb_open = false
+        a.kb_capture = false
+        a.kb_status = ""
+        return false
+    }
+    if a.keybinds.is_empty() { return false }
+    let max_vis = keybind_list_rows(a.rows)
+    let n = a.keybinds.len()
+    if code == terminal.KEY_UP || (ctrl && matches_letter(code, 'p')) {
+        if a.kb_sel > 0u64 { a.kb_sel -= 1u64 } else { a.kb_sel = n - 1u64 }
+    } else if code == terminal.KEY_DOWN || (ctrl && matches_letter(code, 'n')) {
+        if a.kb_sel + 1u64 < n { a.kb_sel += 1u64 } else { a.kb_sel = 0u64 }
+    } else if code == terminal.KEY_PAGE_UP {
+        if a.kb_sel > max_vis { a.kb_sel -= max_vis } else { a.kb_sel = 0u64 }
+    } else if code == terminal.KEY_PAGE_DOWN {
+        a.kb_sel = std.num.min<u64>(n - 1u64, a.kb_sel + max_vis)
+    } else if code == terminal.KEY_HOME {
+        a.kb_sel = 0u64
+    } else if code == terminal.KEY_END {
+        a.kb_sel = n - 1u64
+    } else if a.kb_edit && (code == terminal.KEY_ENTER || code == 13u32) {
+        let title = a.keybinds[a.kb_sel].title.clone()
+        a.kb_capture = true
+        a.kb_status = "press new shortcut for ${title} (Esc cancels)"
+    } else if a.kb_edit && (code == terminal.KEY_DELETE || code == terminal.KEY_BACKSPACE) {
+        let title = a.keybinds[a.kb_sel].title.clone()
+        set_chord_at(mut a, a.kb_sel, "")
+        a.kb_status = "unbound ${title}"
+        a.save_keybindings()
+    } else if a.kb_edit && !ctrl && !alt && !extra && matches_letter(code, 'r') {
+        let title = a.keybinds[a.kb_sel].title.clone()
+        let dflt = a.keybinds[a.kb_sel].default_chord.clone()
+        set_chord_at(mut a, a.kb_sel, dflt)
+        a.kb_status = if dflt.is_empty() {
+            "reset ${title} to unbound"
+        } else {
+            "reset ${title} to ${dflt}"
+        }
+        a.save_keybindings()
+    }
+    keybind_scroll_sel(mut a)
+    false
+}
+
+pub fn handle_keybind_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64) -> bool {
+    if !a.kb_open { return false }
+    let g = keybind_box_geom(a.cols, a.rows)
+    let n = a.keybinds.len()
+    if kind == terminal.MOUSE_SCROLL_UP {
+        if a.kb_sel > 0u64 { a.kb_sel -= 1u64 } else if n > 0u64 { a.kb_sel = n - 1u64 }
+        keybind_scroll_sel(mut a)
+        return true
+    }
+    if kind == terminal.MOUSE_SCROLL_DOWN {
+        if n > 0u64 {
+            if a.kb_sel + 1u64 < n { a.kb_sel += 1u64 } else { a.kb_sel = 0u64 }
+        }
+        keybind_scroll_sel(mut a)
+        return true
+    }
+    if kind == terminal.MOUSE_PRESS && button == 0u8 {
+        if x < g.0 || x >= g.0 + g.2 || y < g.1 || y >= g.1 + g.3 {
+            a.kb_open = false
+            a.kb_capture = false
+            a.kb_status = ""
+            return true
+        }
+        let nvis = keybind_list_rows(a.rows)
+        let list_y = g.1 + 3u64
+        if y >= list_y && y < list_y + nvis {
+            let idx = a.kb_scroll + (y - list_y)
+            if idx < n {
+                a.kb_sel = idx
+                keybind_scroll_sel(mut a)
+            }
+        }
+    }
+    true
+}

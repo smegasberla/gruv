@@ -18,6 +18,8 @@ pub fn command_catalog() -> Vec<CmdDef> {
     out.push(mk_cmd(16, "Code: Go to Definition", "LSP", "f12"))
     out.push(mk_cmd(25, "Terminal: Toggle Panel", "Terminal", "ctrl+t / ctrl+backtick"))
     out.push(mk_cmd(26, "Terminal: Restart Shell", "Terminal", "ctrl+shift+backtick"))
+    out.push(mk_cmd(27, "View: Show All Keybindings", "View", "f8"))
+    out.push(mk_cmd(28, "App: Edit Keybindings", "App", "f9"))
     out.push(mk_cmd(1, "Sidebar: Focus File Explorer", "View", "ctrl+o"))
     out.push(mk_cmd(3, "File: Quick Open File", "File", "ctrl+p"))
     out.push(mk_cmd(8, "Edit: Find and Replace", "Edit", "ctrl+f"))
@@ -56,6 +58,8 @@ pub fn App.open_command_palette(mut a: App) {
     a.cancel_theme_preview()
     a.begin_theme_preview()
     a.cmd_open = true
+    a.kb_open = false
+    a.kb_capture = false
     a.cmd_query = ""
     a.cmd_sel = 0
     a.cmd_scroll = 0
@@ -86,6 +90,37 @@ pub fn sync_command_theme_preview(mut a: App) {
     a.cancel_theme_preview()
 }
 
+priv fn keybind_action_for_command(id: u64) -> str {
+    if id == 25 { return "terminal_toggle" }
+    if id == 26 { return "terminal_restart" }
+    if id == 27 { return "show_keybinds" }
+    if id == 28 { return "edit_keybinds" }
+    if id == 1 { return "sidebar_focus_toggle" }
+    if id == 2 { return "sidebar_toggle" }
+    if id == 3 { return "quick_open" }
+    if id == 4 { return "new_file" }
+    if id == 5 { return "save" }
+    if id == 6 { return "close_buffer" }
+    if id == 7 { return "sidebar_refresh" }
+    if id == 8 { return "find" }
+    if id == 9 { return "comment" }
+    if id == 10 { return "duplicate" }
+    if id == 11 { return "undo" }
+    if id == 12 { return "redo" }
+    if id == 13 { return "select_all" }
+    if id == 14 { return "completion" }
+    if id == 15 { return "hover" }
+    if id == 16 { return "definition" }
+    if id == 18 { return "close_tag" }
+    if id == 19 { return "next_diagnostic" }
+    if id == 22 { return "next_buffer" }
+    if id == 23 { return "prev_buffer" }
+    if id == 24 { return "quit" }
+    if id == 98 { return "next_theme" }
+    if id == 99 { return "reload_themes" }
+    ""
+}
+
 pub fn App.cmd_refresh(mut a: App) {
     let catalog = command_catalog()
     let ti: u64 = 0
@@ -93,6 +128,15 @@ pub fn App.cmd_refresh(mut a: App) {
         let t = a.themes[ti]
         catalog.push(CmdDef { id: 100 + ti, title: "Theme: ${t.name}", group: "Theme", hint: t.hint.clone() })
         ti += 1
+    }
+    let ci: u64 = 0
+    while ci < catalog.len() {
+        let act = keybind_action_for_command(catalog[ci].id)
+        if !act.is_empty() {
+            let h = keybind_hint(a, act)
+            if h != "unbound" { catalog[ci].hint = h }
+        }
+        ci += 1
     }
     let q = a.cmd_query
     let matched: Vec<CmdDef> = []
@@ -139,6 +183,8 @@ pub fn App.run_command(mut a: App, id: u64) -> bool needs { std.sys.Fs } {
     if id == 24 { return a.request_quit() }
     if id == 25 { a.toggle_terminal(); return false }
     if id == 26 { a.restart_terminal(); return false }
+    if id == 27 { a.open_keybind_overlay(false); return false }
+    if id == 28 { a.open_keybind_overlay(true); return false }
     if id == 1 { a.focus_sidebar(); return false }
     if id == 2 { a.toggle_sidebar_visible(); return false }
     if id == 3 { a.open_lens(); return false }

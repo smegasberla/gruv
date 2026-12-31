@@ -1,6 +1,5 @@
 {
   "name": "My Scratch Theme",
-  "from_scratch": true,
   "type": "dark",
   "colors": {
     "bg": "#101014",

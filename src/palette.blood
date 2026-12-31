@@ -51,8 +51,9 @@ pub struct Palette {
 
 pub fn pal() -> Palette { Palette {} }
 
-/// Neutral grayscale starting point for custom themes with `base: "none"` or
-/// `from_scratch: true`, so omitted colors never silently inherit Ember Darkroom.
+/// Neutral grayscale starting point for custom themes without a `base`, with
+/// `base: "none"`, or with `from_scratch: true`, so omitted colors never silently
+/// inherit Ember Darkroom.
 pub fn blank_palette() -> Palette {
     Palette {
         bg: terminal.hex_color(0x0B0B0C),

@@ -128,7 +128,42 @@ test "custom theme JSON supports bases, section overrides, and aliases" {
             assert t.palette.bg == terminal.hex_color(0x010203)
             assert t.palette.fg == terminal.hex_color(0xF0F0F0)
             assert t.palette.syn_const == terminal.hex_color(0xABCDEF)
-            assert t.palette.accent == pal().accent
+            // Omitted base starts from the neutral blank palette, not Ember.
+            assert t.palette.accent == blank_palette().accent
+            assert t.palette.sidebar_bg == blank_palette().sidebar_bg
+        },
+        .None => assert false,
+    }
+}
+
+test "custom themes default to a base-free palette while keeping explicit bases" {
+    let blank = blank_palette()
+    let bare = "{\"name\":\"Bare Dark\",\"colors\":{\"accent\":\"#AABBCC\"}}"
+    match custom_theme_from_json(bare, "custom-bare-dark", "fallback") {
+        .Some(t) => {
+            assert t.palette.accent == terminal.hex_color(0xAABBCC)
+            assert t.palette.bg == blank.bg
+            assert t.palette.sidebar_bg == blank.sidebar_bg
+            assert t.palette.fg == blank.fg
+            assert t.palette.syn_keyword == blank.syn_keyword
+            assert t.palette.bg != pal().bg
+        },
+        .None => assert false,
+    }
+    let unknown = "{\"name\":\"Unknown Base\",\"base\":\"does-not-exist\"}"
+    match custom_theme_from_json(unknown, "custom-unknown-base", "fallback") {
+        .Some(t) => {
+            assert t.palette.bg == blank.bg
+            assert t.palette.accent == blank.accent
+        },
+        .None => assert false,
+    }
+    let inherited = "{\"name\":\"From Nord\",\"base\":\"nord\"}"
+    match custom_theme_from_json(inherited, "custom-from-nord", "fallback") {
+        .Some(t) => {
+            assert t.palette.bg == terminal.hex_color(0x2E3440)
+            assert t.palette.sidebar_bg == terminal.hex_color(0x272C36)
+            assert t.palette.syn_string == terminal.hex_color(0xA3BE8C)
         },
         .None => assert false,
     }
@@ -160,7 +195,8 @@ test "custom theme files load, reload, and run from the command palette" {
         assert app.themes[ci].custom
         assert app.themes[ci].hint == "custom"
         assert app.themes[ci].palette.bg == terminal.hex_color(0x0A2233)
-        assert app.themes[ci].palette.sidebar_bg == pal().sidebar_bg
+        assert app.themes[ci].palette.sidebar_bg == blank_palette().sidebar_bg
+        assert app.themes[ci].palette.accent == terminal.hex_color(0x33DDBB)
 
         app.open_command_palette()
         for s in "reload custom".chars() {

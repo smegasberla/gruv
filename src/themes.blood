@@ -518,10 +518,10 @@ priv fn parse_custom_theme(text: str, id: str, fallback_name: str) -> ThemeDef f
     let base_key = c.str_or("base", "")?
     let from_scratch = c.bool_or("from_scratch", false)?
     let kind = c.str_or("type", "")?
-    let palette = if is_scratch_theme_base(base_key, from_scratch) {
+    let palette = if is_scratch_theme_base(base_key, from_scratch) || base_key.trim().is_empty() {
         blank_palette()
     } else {
-        builtin_palette_for(base_key) ?? Palette {}
+        builtin_palette_for(base_key) ?? blank_palette()
     }
     let it = c
     loop {

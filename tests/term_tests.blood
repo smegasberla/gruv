@@ -71,6 +71,28 @@ test "terminal key encoder sends printable, enter, control, and arrow sequences"
     assert !app.term_focus
 }
 
+test "terminal key release does not duplicate printable input" {
+    let app = App.new(".")
+    app.resize(100u64, 30u64)
+    app.term_open = true
+    app.term_focus = true
+    app.term_session_started("sh")
+    app.term_send.clear()
+
+    assert !handle_terminal_key(mut app, 104u32, 0u8, terminal.KEY_PRESS)
+    assert app.take_terminal_input().to_str()? == "h"
+    assert !handle_terminal_key(mut app, 104u32, 0u8, terminal.KEY_RELEASE)
+    assert app.take_terminal_input().len() == 0u64
+    assert !handle_terminal_key(mut app, 105u32, 0u8, terminal.KEY_PRESS)
+    assert app.take_terminal_input().to_str()? == "i"
+
+    // A child that requests Kitty event types receives the matching release.
+    app.term_feed("\x1b[>3u")
+    assert !handle_terminal_key(mut app, 105u32, 0u8, terminal.KEY_RELEASE)
+    let rel = app.take_terminal_input().to_str()?
+    assert rel.contains("\x1b[105;1:3u")
+}
+
 test "terminal feed renders snapshot text and session reset clears content" {
     let app = App.new(".")
     app.resize(100u64, 30u64)

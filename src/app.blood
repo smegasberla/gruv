@@ -96,6 +96,14 @@ pub struct App {
     pub cmd_sel: u64 = 0
     pub cmd_scroll: u64 = 0
     pub cmd_items: Vec<CmdDef> = []
+    pub keybinds: Vec<KeybindEntry> = []
+    pub keybind_path: str = ""
+    pub kb_open: bool = false
+    pub kb_edit: bool = false
+    pub kb_sel: u64 = 0
+    pub kb_scroll: u64 = 0
+    pub kb_capture: bool = false
+    pub kb_status: str = ""
     pub comp_open: bool = false
     pub comp_manual: bool = false
     pub comp_prefix: str = ""
@@ -127,7 +135,7 @@ pub struct App {
 }
 
 pub fn App.new(root: str) -> App {
-    App { sidebar: Sidebar.new(root), themes: builtin_themes(), palette: pal() }
+    App { sidebar: Sidebar.new(root), themes: builtin_themes(), palette: pal(), keybinds: default_keybinds() }
 }
 
 pub fn App.resize(mut a: App, cols: u64, rows: u64) {
@@ -807,6 +815,7 @@ pub fn App.handle_paste_text(mut a: App, raw_text: str) needs { std.sys.Fs } {
         a.cmd_refresh()
         return
     }
+    if a.kb_open { return }
     a.close_completion()
     if a.lens_open {
         a.lens_query.push(raw_text.replace("\n", "").replace("\r", ""))
@@ -864,22 +873,42 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
     if a.cmd_open {
         return handle_cmd_key(mut a, code, ctrl, alt, shift, extra)
     }
+    if a.kb_open {
+        return handle_keybind_overlay_key(mut a, code, mods)
+    }
     if a.side_prompt_mode != 0 {
-        if !extra && (code == fkey(1) || (ctrl && shift && matches_letter(code, 'p')) || (alt && !ctrl && matches_letter(code, 'x'))) {
+        if keybind_matches(a, "cmd_palette", code, mods) {
             return false
         }
         return handle_side_prompt_key(mut a, code, ctrl, alt, shift, extra)
     }
-    if !extra && (code == fkey(1) || (ctrl && shift && matches_letter(code, 'p')) || (alt && !ctrl && matches_letter(code, 'x'))) {
+    if keybind_matches(a, "cmd_palette", code, mods) {
         a.open_command_palette()
         return false
     }
-    if ctrl && !alt && !extra && ((code == '`' || code == '~') || (!shift && matches_letter(code, 't') && !(a.term_open && a.term_focus))) {
-        if shift || code == '~' {
-            a.restart_terminal()
-        } else {
-            a.toggle_terminal()
-        }
+    if keybind_matches(a, "terminal_toggle", code, mods) {
+        a.toggle_terminal()
+        return false
+    }
+    if keybind_matches(a, "terminal_restart", code, mods) {
+        a.restart_terminal()
+        return false
+    }
+    if keybind_matches(a, "show_keybinds", code, mods) {
+        a.open_keybind_overlay(false)
+        return false
+    }
+    if keybind_matches(a, "edit_keybinds", code, mods) {
+        a.open_keybind_overlay(true)
+        return false
+    }
+    if keybind_matches(a, "next_theme", code, mods) {
+        a.next_theme()
+        return false
+    }
+    if keybind_matches(a, "reload_themes", code, mods) {
+        let n = a.reload_custom_themes()
+        a.status = "loaded ${n} custom themes"
         return false
     }
     if a.lens_open {
@@ -887,38 +916,38 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         return handle_lens_key(mut a, code, ctrl, alt, shift, extra)
     }
 
-    if ctrl && matches_letter(code, 'q') {
+    if keybind_matches(a, "quit", code, mods) {
         a.close_completion()
         return a.request_quit()
     }
     if a.term_open && a.term_focus {
         return handle_terminal_key(mut a, code, mods, kind)
     }
-    if !extra && (code == fkey(6) || (ctrl && matches_letter(code, 'o')) || (alt && matches_letter(code, 'e') && !ctrl)) {
+    if keybind_matches(a, "sidebar_focus_toggle", code, mods) {
         a.quit_armed = false
         a.thumb_active = false
         a.toggle_sidebar_focus()
         return false
     }
-    if !alt && !ctrl && !extra && code == fkey(2) {
+    if keybind_matches(a, "sidebar_toggle", code, mods) {
         a.quit_armed = false
         a.toggle_sidebar_visible()
         return false
     }
-    if alt && !ctrl && code == terminal.KEY_LEFT {
+    if keybind_matches(a, "sidebar_focus", code, mods) {
         a.focus_sidebar()
         return false
     }
-    if alt && !ctrl && code == terminal.KEY_RIGHT {
+    if keybind_matches(a, "focus_editor", code, mods) {
         a.focus_editor()
         return false
     }
-    if ctrl && !alt && !extra && matches_letter(code, 'n') {
+    if keybind_matches(a, "new_file", code, mods) {
         a.quit_armed = false
         a.start_new_file_prompt()
         return false
     }
-    if !extra && ctrl && !shift && matches_letter(code, 'p') {
+    if keybind_matches(a, "quick_open", code, mods) {
         a.quit_armed = false
         a.close_completion()
         a.open_lens()
@@ -927,16 +956,14 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
 
     a.quit_armed = false
 
-    if (alt || ctrl) && code == terminal.KEY_TAB {
-        a.switch_by(if shift { -1 } else { 1 })
+    if keybind_matches(a, "next_buffer", code, mods) {
+        a.switch_by(1)
         return false
     }
-    if ctrl && (code == terminal.KEY_PAGE_DOWN || code == terminal.KEY_PAGE_UP) {
-        a.switch_by(if code == terminal.KEY_PAGE_UP || shift { -1 } else { 1 })
+    if keybind_matches(a, "prev_buffer", code, mods) {
+        a.switch_by(-1)
         return false
     }
-    if alt && !ctrl && code == ']' { a.switch_by(1); return false }
-    if alt && !ctrl && code == '[' { a.switch_by(-1); return false }
     if alt && !ctrl && code >= '1' && code <= '9' {
         let idx = (code - '1').to_u64()
         if idx < a.buffers.len() {
@@ -950,16 +977,16 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
 
     if a.sidebar_focus && a.sidebar.visible {
         a.close_completion()
-        return handle_sidebar_key(mut a, code, ctrl, alt, shift, extra)
+        return handle_sidebar_key(mut a, code, ctrl, alt, shift, extra, mods)
     }
 
-    if ctrl && !alt && !extra && code == 32 {
+    if keybind_matches(a, "completion", code, mods) {
         a.trigger_completion(true)
         return false
     }
 
     if a.find_open {
-        return handle_find_key(mut a, code, ctrl, shift, alt)
+        return handle_find_key(mut a, code, ctrl, shift, alt, mods)
     }
     if a.rename_open {
         return handle_rename_key(mut a, code, ctrl, alt, shift, extra)
@@ -972,11 +999,11 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         }
     }
 
-    if !extra && code == fkey(12) {
+    if keybind_matches(a, "definition", code, mods) {
         a.request_definition()
         return false
     }
-    if ctrl && !alt && !extra && matches_letter(code, 'k') {
+    if keybind_matches(a, "hover", code, mods) {
         a.request_hover()
         return false
     }
@@ -984,99 +1011,107 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
     if a.buffers.is_empty() { return false }
     let i = a.active
 
-    if ctrl && matches_letter(code, 's') {
+    if keybind_matches(a, "next_diagnostic", code, mods) {
+        a.jump_next_diagnostic()
+        return false
+    }
+    if keybind_matches(a, "close_tag", code, mods) {
+        if close_html_tag_at_caret(mut a.buffers[i]) {
+            a.status = "closed html tag"
+            a.ensure_active_visible()
+        } else {
+            a.status = "no open tag to close before cursor"
+        }
+        return false
+    }
+
+    if keybind_matches(a, "save", code, mods) {
         a.close_armed = false
         a.save_active()
         return false
     }
-    if ctrl && matches_letter(code, 'w') {
+    if keybind_matches(a, "close_buffer", code, mods) {
         a.close_active()
         return false
     }
     a.close_armed = false
 
-    if alt && !ctrl {
-        if matches_letter(code, 'w') {
-            if shift {
-                let ok = a.buffers[i].shrink_selection()
-                a.status = if ok { "shrank target" } else { "target at smallest" }
-            } else {
-                let lbl = a.buffers[i].widen_selection()
-                a.status = "target: ${lbl} (Alt+W grow, Alt+S shrink)"
-            }
-            a.thumb_active = true
-            a.ensure_active_visible()
-            return false
-        }
-        if matches_letter(code, 's') && !shift {
-            let ok = a.buffers[i].shrink_selection()
-            a.status = if ok { "shrank target" } else { "target at smallest" }
-            a.thumb_active = true
-            a.ensure_active_visible()
-            return false
-        }
-        if matches_letter(code, 'y') && !shift {
-            let txt = a.buffers[i].clipboard_source().0
-            push_clipboard(mut a, txt)
-            a.thumb_active = false
-            a.status = "yanked — Alt+P / Ctrl+V pastes"
-            return false
-        }
-        if matches_letter(code, 'd') && !shift {
-            let txt = a.buffers[i].cut_clipboard()
-            push_clipboard(mut a, txt)
-            a.thumb_active = false
-            a.status = "cut ${txt.len()} bytes (Alt+P pastes)"
-            a.ensure_active_visible()
-            return false
-        }
-        if matches_letter(code, 'c') && !shift {
-            if !a.buffers[i].has_selection() {
-                let btext = a.buffers[i].doc.to_str()
-                let cpos = a.buffers[i].caret
-                let (ws, we) = word_span_at(btext, cpos)
-                a.buffers[i].anchor = ws
-                a.buffers[i].caret = we
-            }
-            let txt = a.buffers[i].cut_clipboard()
-            push_clipboard(mut a, txt)
-            a.thumb_active = false
-            a.status = "type replacement now (Ctrl+V pastes old)"
-            return false
-        }
-        if matches_letter(code, 'p') && !shift {
-            let clip = paste_clipboard_text(a)
-            if !clip.is_empty() {
-                let endp = a.buffers[i].sel_end()
-                a.buffers[i].set_caret(endp, false)
-                a.buffers[i].insert_text(clip)
-                a.ensure_active_visible()
-            }
-            a.thumb_active = false
-            return false
-        }
-        if matches_letter(code, 'r') && !shift {
+    if keybind_matches(a, "grow_target", code, mods) {
+        let lbl = a.buffers[i].widen_selection()
+        a.status = "target: ${lbl} (Alt+W grow, Alt+S shrink)"
+        a.thumb_active = true
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "shrink_target", code, mods) {
+        let ok = a.buffers[i].shrink_selection()
+        a.status = if ok { "shrank target" } else { "target at smallest" }
+        a.thumb_active = true
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "yank", code, mods) {
+        let txt = a.buffers[i].clipboard_source().0
+        push_clipboard(mut a, txt)
+        a.thumb_active = false
+        a.status = "yanked — Alt+P / Ctrl+V pastes"
+        return false
+    }
+    if keybind_matches(a, "cut_target", code, mods) {
+        let txt = a.buffers[i].cut_clipboard()
+        push_clipboard(mut a, txt)
+        a.thumb_active = false
+        a.status = "cut ${txt.len()} bytes (Alt+P pastes)"
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "change_target", code, mods) {
+        if !a.buffers[i].has_selection() {
             let btext = a.buffers[i].doc.to_str()
-            let cpos = if a.buffers[i].has_selection() { a.buffers[i].sel_start() } else { a.buffers[i].caret }
+            let cpos = a.buffers[i].caret
             let (ws, we) = word_span_at(btext, cpos)
-            if we > ws {
-                let id = btext[ws..we].clone()
-                a.rename_open = true
-                a.rename_old = id.clone()
-                a.rename_buf = id
-                a.status = ""
-                a.thumb_active = false
-            } else {
-                a.status = "place caret on an identifier to rename"
-            }
-            return false
+            a.buffers[i].anchor = ws
+            a.buffers[i].caret = we
         }
-        if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
-            let moved = a.buffers[i].move_lines_up_down(code == terminal.KEY_DOWN)
+        let txt = a.buffers[i].cut_clipboard()
+        push_clipboard(mut a, txt)
+        a.thumb_active = false
+        a.status = "type replacement now (Ctrl+V pastes old)"
+        return false
+    }
+    if keybind_matches(a, "target_paste", code, mods) {
+        let clip = paste_clipboard_text(a)
+        if !clip.is_empty() {
+            let endp = a.buffers[i].sel_end()
+            a.buffers[i].set_caret(endp, false)
+            a.buffers[i].insert_text(clip)
+            a.ensure_active_visible()
+        }
+        a.thumb_active = false
+        return false
+    }
+    if keybind_matches(a, "rename_symbol", code, mods) {
+        let btext = a.buffers[i].doc.to_str()
+        let cpos = if a.buffers[i].has_selection() { a.buffers[i].sel_start() } else { a.buffers[i].caret }
+        let (ws, we) = word_span_at(btext, cpos)
+        if we > ws {
+            let id = btext[ws..we].clone()
+            a.rename_open = true
+            a.rename_old = id.clone()
+            a.rename_buf = id
+            a.status = ""
             a.thumb_active = false
-            if moved { a.ensure_active_visible() }
-            return false
+        } else {
+            a.status = "place caret on an identifier to rename"
         }
+        return false
+    }
+    if keybind_matches(a, "move_line_up", code, mods) || keybind_matches(a, "move_line_down", code, mods) {
+        let down = keybind_matches(a, "move_line_down", code, mods)
+        let moved = a.buffers[i].move_lines_up_down(down)
+        a.thumb_active = false
+        if moved { a.ensure_active_visible() }
+        return false
     }
     a.thumb_active = false
 
@@ -1093,73 +1128,71 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         return false
     }
 
-    if ctrl && !alt {
-        if matches_letter(code, 'z') {
-            if shift { a.buffers[i].redo() } else { a.buffers[i].undo() }
+    if keybind_matches(a, "undo", code, mods) {
+        a.buffers[i].undo()
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "redo", code, mods) {
+        a.buffers[i].redo()
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "select_all", code, mods) {
+        a.buffers[i].select_all()
+        return false
+    }
+    if keybind_matches(a, "delete_word_back", code, mods) {
+        a.buffers[i].delete_word_backward()
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "delete_word_fwd", code, mods) {
+        a.buffers[i].delete_word_forward()
+        a.status = ""
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "copy", code, mods) {
+        let txt = a.buffers[i].clipboard_source().0
+        push_clipboard(mut a, txt)
+        a.status = "copied ${txt.len()} bytes"
+        return false
+    }
+    if keybind_matches(a, "cut", code, mods) {
+        let txt = a.buffers[i].cut_clipboard()
+        push_clipboard(mut a, txt)
+        a.status = "cut ${txt.len()} bytes — Ctrl+V pastes"
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "paste", code, mods) {
+        let clip = paste_clipboard_text(a)
+        if !clip.is_empty() {
+            a.buffers[i].insert_text(clip)
             a.ensure_active_visible()
-            return false
+        } else {
+            a.status = "clipboard empty (Ctrl+Shift+V terminal paste works)"
         }
-        if matches_letter(code, 'y') {
-            a.buffers[i].redo()
-            a.ensure_active_visible()
-            return false
-        }
-        if matches_letter(code, 'a') {
-            a.buffers[i].select_all()
-            return false
-        }
-        if code == terminal.KEY_BACKSPACE || code == 8 {
-            a.buffers[i].delete_word_backward()
-            a.status = ""
-            a.ensure_active_visible()
-            return false
-        }
-        if code == terminal.KEY_DELETE {
-            a.buffers[i].delete_word_forward()
-            a.status = ""
-            a.ensure_active_visible()
-            return false
-        }
-        if matches_letter(code, 'c') {
-            let txt = a.buffers[i].clipboard_source().0
-            push_clipboard(mut a, txt)
-            a.status = "copied ${txt.len()} bytes"
-            return false
-        }
-        if matches_letter(code, 'x') {
-            let txt = a.buffers[i].cut_clipboard()
-            push_clipboard(mut a, txt)
-            a.status = "cut ${txt.len()} bytes — Ctrl+V pastes"
-            a.ensure_active_visible()
-            return false
-        }
-        if matches_letter(code, 'v') {
-            let clip = paste_clipboard_text(a)
-            if !clip.is_empty() {
-                a.buffers[i].insert_text(clip)
-                a.ensure_active_visible()
-            } else {
-                a.status = "clipboard empty (Ctrl+Shift+V terminal paste works)"
-            }
-            return false
-        }
-        if matches_letter(code, 'f') {
-            a.open_find()
-            return false
-        }
-        if matches_letter(code, 'd') {
-            a.buffers[i].duplicate_selection_or_line()
-            a.ensure_active_visible()
-            return false
-        }
-        if code == '/' || code == '_' || code == 31u32 {
-            a.buffers[i].toggle_lang_comments()
-            a.ensure_active_visible()
-            return false
-        }
+        return false
+    }
+    if keybind_matches(a, "find", code, mods) {
+        a.open_find()
+        return false
+    }
+    if keybind_matches(a, "duplicate", code, mods) {
+        a.buffers[i].duplicate_selection_or_line()
+        a.ensure_active_visible()
+        return false
+    }
+    if keybind_matches(a, "comment", code, mods) {
+        a.buffers[i].toggle_lang_comments()
+        a.ensure_active_visible()
+        return false
     }
 
-    if code == fkey(3) {
+    if keybind_matches(a, "find_next", code, mods) {
         a.find_step(!shift)
         return false
     }
@@ -1285,14 +1318,14 @@ pub fn App.open_find(mut a: App) {
     a.status = ""
 }
 
-priv fn handle_find_key(mut a: App, code: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
+priv fn handle_find_key(mut a: App, code: u32, ctrl: bool, shift: bool, alt: bool, mods: u8) -> bool {
     if code == terminal.KEY_ESCAPE {
         a.find_open = false
         a.find_replace_mode = false
         a.status = "find closed (F3 next match, type to replace selection)"
         return false
     }
-    if code == fkey(3) {
+    if keybind_matches(a, "find_next", code, mods) {
         a.find_step(!shift)
         return false
     }
@@ -1428,7 +1461,7 @@ priv fn handle_side_prompt_key(mut a: App, code: u32, ctrl: bool, alt: bool, shi
     return false
 }
 
-priv fn handle_sidebar_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool) -> bool needs { std.sys.Fs } {
+priv fn handle_sidebar_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: bool, extra: bool, mods: u8) -> bool needs { std.sys.Fs } {
     let vh = std.num.max<u64>(1, code_view_h(a))
     if a.side_prompt_mode != 0 {
         return handle_side_prompt_key(mut a, code, ctrl, alt, shift, extra)
@@ -1442,15 +1475,15 @@ priv fn handle_sidebar_key(mut a: App, code: u32, ctrl: bool, alt: bool, shift: 
         delete_selected_sidebar_file(mut a)
         return false
     }
-    if !ctrl && !alt && code == fkey(4) {
+    if keybind_matches(a, "sidebar_rename", code, mods) {
         start_rename_file_prompt(mut a)
         return false
     }
-    if !ctrl && !alt && code == terminal.KEY_INSERT {
+    if keybind_matches(a, "sidebar_new_file", code, mods) {
         a.start_new_file_prompt()
         return false
     }
-    if !ctrl && !alt && code == fkey(5) {
+    if keybind_matches(a, "sidebar_refresh", code, mods) {
         a.sidebar.rebuild()
         a.status = "refreshed files"
         return false
@@ -1546,6 +1579,12 @@ pub fn App.activate_sidebar_selection(mut a: App) needs { std.sys.Fs } {
 pub fn App.handle_mouse(mut a: App, kind: u8, button: u8, col: u32, row: u32, mods: u8) needs { std.sys.Fs } {
     let x = col.to_u64()
     let y = row.to_u64()
+    if a.kb_open {
+        if kind != terminal.MOUSE_RELEASE {
+            let _ = handle_keybind_mouse(mut a, kind, button, x, y)
+        }
+        return
+    }
     let sw = effective_sidebar_w(a)
     let ex = editor_origin_x(a)
     let vh = std.num.max<u64>(1, code_view_h(a))

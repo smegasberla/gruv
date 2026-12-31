@@ -419,7 +419,7 @@ priv fn vt_key_from_code(code: u32, mods: u8) -> Option<vt.Key> {
 }
 
 pub fn handle_terminal_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool {
-    if kind != terminal.KEY_RELEASE && (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT | terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META)) == terminal.MOD_ALT && matches_letter(code, 'e') {
+    if kind != terminal.KEY_RELEASE && keybind_matches(a, "terminal_leave", code, mods) {
         a.focus_editor()
         return false
     }
@@ -427,7 +427,7 @@ pub fn handle_terminal_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     let alt = (mods & terminal.MOD_ALT) != 0
     let shift = (mods & terminal.MOD_SHIFT) != 0
-    if ctrl && shift && !alt && matches_letter(code, 'v') {
+    if kind != terminal.KEY_RELEASE && keybind_matches(a, "terminal_paste", code, mods) {
         let text = a.clipboard.clone()
         a.terminal_paste_text(text)
         return false
@@ -445,7 +445,13 @@ pub fn handle_terminal_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool {
         num_lock: (mods & terminal.MOD_NUM_LOCK) != 0,
         alt_side: .Either,
     }
-    let action = if kind == terminal.KEY_REPEAT { vt.KeyAction.Repeat } else { vt.KeyAction.Press }
+    let action = if kind == terminal.KEY_RELEASE {
+        vt.KeyAction.Release
+    } else if kind == terminal.KEY_REPEAT {
+        vt.KeyAction.Repeat
+    } else {
+        vt.KeyAction.Press
+    }
     let text: str = if ctrl || alt {
         ""
     } else {
@@ -632,23 +638,38 @@ pub fn paint_terminal_panel(mut g: terminal.Grid, a: App, ex: u64, height: u64) 
         "shell"
     }
     let title: str = if a.term_exited {
-        "terminal · ${a.term_exit_label} · restart ctrl+shift+backtick"
+        let restart = keybind_primary_hint(a, "terminal_restart")
+        if restart.is_empty() {
+            "terminal · ${a.term_exit_label} · exited"
+        } else {
+            "terminal · ${a.term_exit_label} · restart ${restart}"
+        }
     } else if !a.term_started {
         "terminal · starting…"
     } else {
         "terminal · ${label}"
     }
+    let toggle_hint = keybind_primary_hint(a, "terminal_toggle")
+    let leave_hint = keybind_primary_hint(a, "terminal_leave")
     let hint: str = if a.term_exited {
-        "ctrl+t hide"
+        if toggle_hint.is_empty() { "terminal exited" } else { "${toggle_hint} hide" }
     } else if a.term_focus {
-        "ctrl+t hide · alt+e editor"
+        let parts = ""
+        if !toggle_hint.is_empty() { parts.push("${toggle_hint} hide") }
+        if !leave_hint.is_empty() {
+            if parts.len() > 0u64 { parts.push(" · ") }
+            parts.push("${leave_hint} editor")
+        }
+        if parts.is_empty() { "terminal focused" } else { parts }
+    } else if toggle_hint.is_empty() {
+        "click to focus"
     } else {
-        "click or ctrl+t focus"
+        "click or ${toggle_hint} focus"
     }
     let _ = terminal.put_str_clipped(mut g, ex + 2u64, top, pw - 4u64, title, sty_bold(if a.term_focus { p.accent } else { p.fg_muted }, hbg))
     let hw = std.text.str_width(hint)
     if pw > hw + 8u64 {
-        put_ch(mut g, g.cols - hw - 2u64, top, hint, sty(p.fg_faint, hbg))
+        let _ = terminal.put_str_clipped(mut g, g.cols - hw - 2u64, top, hw + 2u64, hint, sty(p.fg_faint, hbg))
     }
 
     let content_rows = ph - 2u64
