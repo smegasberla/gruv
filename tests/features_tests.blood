@@ -82,6 +82,22 @@ test "command palette mouse click executes scrolled row and outside click closes
     }
 }
 
+test "Enter indents locally without triggering LSP on-type formatting" {
+    provide { std.sys.SystemFs, std.sys.Process.Test } {
+        let app = App.new("/tmp")
+        app.cols = 120
+        app.rows = 40
+        let b = Buffer.new("/tmp/main.c", "    int x = 1;")
+        app.buffers = [b]
+        app.active = 0
+        app.buffers[0].set_caret(app.buffers[0].doc.len(), false)
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.lsp_on_type_now == 0u8
+        assert app.buffers[0].doc.to_str() == "    int x = 1;\n    "
+        assert app.buffers[0].caret == 19u64
+    }
+}
+
 test "lsp spec mapping covers languages and uri/position helpers roundtrip" {
     assert lsp_spec_for_path("a.blood").program == "blood"
     assert lsp_spec_for_path("x.py").program == "pyright-langserver"

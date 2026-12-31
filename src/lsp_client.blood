@@ -2423,7 +2423,9 @@ pub fn LspClient.tick(mut l: LspClient, mut a: App) -> bool needs { std.sys.Fs, 
     if a.lsp_on_type_now != 0 {
         let chb = a.lsp_on_type_now
         a.lsp_on_type_now = 0
-        if sess_ready && l.metas[su].on_type_support {
+        // Newlines are indented locally; clangd's newline on-type formatting would
+        // reindent the line with its own style and move the caret on every Enter.
+        if chb != 10u8 && sess_ready && l.metas[su].on_type_support {
             let trigger_str = std.text.from_scalar(chb.to_u32())
             if l.metas[su].on_type_triggers.contains(trigger_str) {
                 let text = a.buffers[a.active].doc.to_str()
