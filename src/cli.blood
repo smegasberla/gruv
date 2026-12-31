@@ -11,6 +11,7 @@ pub enum Action {
     Version
     Info
     Themes
+    Discord
     Update { check: bool, version_tag: str, repo: str }
     Invalid { message: str }
 }
@@ -65,6 +66,22 @@ pub fn parse_args(args: [str]) -> Action {
             return Action.Invalid { message: "unexpected argument: ${args[1]} (try 'gruv help')" }
         }
         return if first == "info" { Action.Info } else { Action.Themes }
+    }
+    if first == "discord" {
+        if args.len() > 1 {
+            let arg = args[1]
+            if arg == "-h" || arg == "--help" {
+                if args.len() > 2 {
+                    return Action.Invalid { message: "unexpected argument: ${args[2]} (try 'gruv help discord')" }
+                }
+                return Action.Help { topic: "discord" }
+            }
+            if arg.starts_with("-") {
+                return Action.Invalid { message: "unknown option for discord: ${arg} (try 'gruv help discord')" }
+            }
+            return Action.Invalid { message: "unexpected argument: ${arg} (try 'gruv help discord')" }
+        }
+        return Action.Discord
     }
     if first == "update" {
         return parse_update_args(args)
@@ -399,7 +416,7 @@ pub fn checksum_matches(data: [u8], sidecar: str) -> bool {
 
 pub fn help_topic_known(topic: str) -> bool {
     topic == "" || topic == "open" || topic == "update" || topic == "version"
-        || topic == "info" || topic == "themes" || topic == "help"
+        || topic == "info" || topic == "themes" || topic == "discord" || topic == "help"
 }
 
 priv fn add_line(mut text: str, line: str) {
@@ -444,7 +461,19 @@ pub fn help_text(topic: str) -> str {
         add_line(mut text, "Usage: gruv info")
         add_line(mut text, "")
         add_line(mut text, "Prints the Gruv version, host platform, matching release asset, executable,")
-        add_line(mut text, "session file, repository, and release base URL.")
+        add_line(mut text, "session file, Discord logo path, repository, and release base URL.")
+    } else if topic == "discord" {
+        add_line(mut text, "Usage: gruv discord")
+        add_line(mut text, "")
+        add_line(mut text, "Prints the complete Discord Rich Presence onboarding guide, shows current status,")
+        add_line(mut text, "and installs the 512px Gruv logo PNG beside the settings file so it is ready to")
+        add_line(mut text, "upload under Discord Developer Portal -> Rich Presence -> Art Assets.")
+        add_line(mut text, "")
+        add_line(mut text, "The default logo asset key is gruv_logo; set discord_client_id in settings.json,")
+        add_line(mut text, "enter it from the F7 Settings overlay, or export GRUV_DISCORD_CLIENT_ID.")
+        add_line(mut text, "")
+        add_line(mut text, "The installed logo path follows GRUV_SETTINGS_FILE, XDG_CONFIG_HOME, APPDATA,")
+        add_line(mut text, "or HOME, matching the settings file location.")
     } else if topic == "version" || topic == "help" {
         add_line(mut text, "Usage: gruv version")
         add_line(mut text, "")
@@ -455,6 +484,7 @@ pub fn help_text(topic: str) -> str {
         add_line(mut text, "Usage:")
         add_line(mut text, "  gruv [PATH]                 Open PATH, or restore the saved session")
         add_line(mut text, "  gruv open [--] [PATH]       Open PATH explicitly (use -- for '-' names)")
+        add_line(mut text, "  gruv discord                Show Discord Rich Presence setup and install the logo")
         add_line(mut text, "  gruv update [OPTIONS]       Download, verify, and install a release binary")
         add_line(mut text, "  gruv themes                 List built-in and custom themes")
         add_line(mut text, "  gruv info                   Show version, platform, asset, and paths")
@@ -465,8 +495,8 @@ pub fn help_text(topic: str) -> str {
         add_line(mut text, "  -h, --help                  Show this help")
         add_line(mut text, "  -V, --version               Print the installed version")
         add_line(mut text, "")
-        add_line(mut text, "Commands: open, update, themes, info, version, help")
-        add_line(mut text, "Run 'gruv help update' or 'gruv help open' for command details.")
+        add_line(mut text, "Commands: open, discord, update, themes, info, version, help")
+        add_line(mut text, "Run 'gruv help update', 'gruv help open', or 'gruv help discord' for command details.")
     } else {
         add_line(mut text, "Unknown help topic: ${topic}")
         add_line(mut text, "Run 'gruv help' for the command list.")
@@ -519,6 +549,7 @@ pub fn run_info(root: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Pro
     if !session.is_empty() {
         say("session: ${session}\n")
     }
+    say("discord logo: ${discord_logo_path(root)}\n")
     say("repository: ${env_or("GRUV_REPO", DEFAULT_REPO)}\n")
     say("release base: ${env_or("GRUV_BASE_URL", DEFAULT_BASE_URL)}\n")
     0
@@ -544,6 +575,64 @@ pub fn run_themes(root: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
         say(theme_line(t.id, t.name, t.hint))
     }
     say("${builtin} built-in and ${custom} custom themes\n")
+    0
+}
+
+pub fn run_discord(root: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let app = App.new(root)
+    let _ = app.load_settings_at_start()
+    let logo_path = discord_logo_path(root)
+    let logo = ensure_discord_logo(root)
+    let logo_ready = match logo {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !logo_ready {
+        std.sys.Stdio.eprintln("gruv: could not install the Discord logo at ${logo_path}")
+        return 1
+    }
+    let configured = discord_effective_client_id(app)
+    let logo_key = discord_effective_logo(app)
+    let status = if configured.is_empty() {
+        "not configured (no Application ID yet)"
+    } else if discord_valid_client_id(configured) {
+        "configured (Application ID ${configured})"
+    } else {
+        "invalid Application ID '${configured}' (digits only)"
+    }
+    let activity = if app.settings.discord_enabled { "on" } else { "off" }
+    let text = ""
+    add_line(mut text, "Gruv Discord Rich Presence")
+    add_line(mut text, "==========================")
+    add_line(mut text, "")
+    add_line(mut text, "Status: ${status}")
+    add_line(mut text, "Activity: ${activity}")
+    add_line(mut text, "Logo asset key: ${logo_key}")
+    add_line(mut text, "Logo file ready: ${logo_path}")
+    add_line(mut text, "Settings file: ${app.settings_path}")
+    add_line(mut text, "")
+    add_line(mut text, "1. Open the Discord Developer Portal: ${DISCORD_PORTAL_URL}")
+    add_line(mut text, "   Create an application named \"Gruv\", or open your existing Gruv application.")
+    add_line(mut text, "2. General Information -> copy the numeric Application ID.")
+    add_line(mut text, "3. Rich Presence -> Art Assets -> Add Image:")
+    add_line(mut text, "   upload the logo file printed above and use the asset key \"${logo_key}\".")
+    add_line(mut text, "   The installed file is a ready-to-upload 512x512 PNG (default key: gruv_logo).")
+    add_line(mut text, "4. Register the Application ID in Gruv:")
+    add_line(mut text, "   - Press F7 in the editor, choose \"Discord client ID\", paste the ID, press Enter.")
+    add_line(mut text, "   - Or set \"discord_client_id\": \"<application id>\" in the settings file above.")
+    add_line(mut text, "   - Or launch with GRUV_DISCORD_CLIENT_ID=<application id> gruv.")
+    add_line(mut text, "   Turn \"Discord activity\" on if it is off.")
+    add_line(mut text, "5. Keep Discord desktop open while Gruv runs. The activity shows:")
+    add_line(mut text, "   details: <project> · <language>")
+    add_line(mut text, "   state:   Coding by hand")
+    add_line(mut text, "   image:   ${logo_key} (label: Gruv)")
+    add_line(mut text, "")
+    add_line(mut text, "Notes:")
+    add_line(mut text, "  - Discord cannot publish Rich Presence until an Application ID is configured.")
+    add_line(mut text, "  - \"Playing gruv\" with a gamepad icon and timer is Discord game detection;")
+    add_line(mut text, "    configure the Application ID and Rich Presence asset above to show this card.")
+    add_line(mut text, "  - Run \"gruv discord\" again anytime to refresh the installed logo file and steps.")
+    say(text)
     0
 }
 

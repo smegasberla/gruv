@@ -99,6 +99,101 @@ test "discord activity describes project, language, editor, hand-coded state, an
     }
 }
 
+test "discord logo is embedded, installed beside settings, and refreshed when stale" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-discord-logo")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        std.sys.Env.Test.unset("GRUV_SETTINGS_FILE")
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        std.sys.Env.Test.unset("APPDATA")
+        std.sys.Env.Test.set("HOME", td.path())
+        let root = td.path()
+
+        let png = discord_logo_png()
+        assert png.len() == DISCORD_LOGO_PNG_BYTES
+        assert png.len() > 10000u64
+        assert sha256_hex(png.view_of()) == DISCORD_LOGO_PNG_SHA256
+        assert png[0] == 137u8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G'
+
+        let expected_path = std.path.join(
+            std.path.join(std.path.join(td.path(), ".config"), "gruv"),
+            DISCORD_LOGO_FILE_NAME,
+        )
+        assert discord_logo_path(root) == expected_path
+        let installed = ensure_discord_logo(root)
+        let installed_path = match installed {
+            .Some(path) => path,
+            .None => "",
+        }
+        assert installed_path == expected_path
+        let saved: Option<Vec<u8>> = try std.sys.Fs.read(expected_path)
+        match saved {
+            .Some(data) => {
+                assert data.len() == DISCORD_LOGO_PNG_BYTES
+                assert std.bytes.eq(data.view_of(), png.view_of())
+            },
+            .None => assert false,
+        }
+
+        // Repeated calls are idempotent, and stale files get repaired.
+        let again = ensure_discord_logo(root)
+        assert again is Option.Some
+        std.sys.write_text(expected_path, "not a png")?
+        let repaired = ensure_discord_logo(root)
+        assert repaired is Option.Some
+        let fresh: Option<Vec<u8>> = try std.sys.Fs.read(expected_path)
+        match fresh {
+            .Some(data) => assert std.bytes.eq(data.view_of(), png.view_of()),
+            .None => assert false,
+        }
+    }
+}
+
+test "gruv discord prints onboarding guide, status, and installs the logo" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let td = std.r#test.TempDir.with_prefix("gruv-discord-guide")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        std.sys.Env.Test.unset("GRUV_SETTINGS_FILE")
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        std.sys.Env.Test.unset("APPDATA")
+        std.sys.Env.Test.set("HOME", td.path())
+        std.sys.Env.Test.set("GRUV_DISCORD_CLIENT_ID", "123456789012345678")
+        let logo_path = discord_logo_path(td.path())
+
+        let code = run_discord(td.path())
+        assert code == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("Gruv Discord Rich Presence")
+        assert out.contains("Status: configured (Application ID 123456789012345678)")
+        assert out.contains("Activity: on")
+        assert out.contains("Logo asset key: gruv_logo")
+        assert out.contains("Logo file ready: ${logo_path}")
+        assert out.contains("Rich Presence -> Art Assets -> Add Image")
+        assert out.contains("512x512 PNG")
+        assert out.contains("gruv_logo")
+        assert out.contains("F7")
+        assert out.contains("Coding by hand")
+        assert out.contains("Playing gruv")
+        let exists = std.sys.Fs.exists(logo_path) catch { std.sys.IoError { .. } => false }
+        assert exists
+        let saved: Option<Vec<u8>> = try std.sys.Fs.read(logo_path)
+        match saved {
+            .Some(data) => assert data.len() == DISCORD_LOGO_PNG_BYTES,
+            .None => assert false,
+        }
+
+        // Without a configured ID the guide reports the missing Application ID.
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Env.Test.unset("GRUV_DISCORD_CLIENT_ID")
+        let code2 = run_discord(td.path())
+        assert code2 == 0u8
+        let out2 = std.sys.Stdio.Capture.stdout_text()?
+        assert out2.contains("Status: not configured (no Application ID yet)")
+        assert out2.contains("Logo file ready: ${logo_path}")
+        assert out2.contains("Discord cannot publish Rich Presence")
+    }
+}
+
 test "discord IPC connects, handshakes, updates activity, answers pings, clears, and shuts down" {
     if std.os.target_os() >= 2 { return }
     provide { std.sys.SystemFs, std.sys.Env.Test, std.os.Libc } {

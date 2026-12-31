@@ -84,7 +84,7 @@ The default install directory is `%LOCALAPPDATA%\Programs\gruv\bin\gruv.exe` and
 
 ## Command line
 
-`gruv` is also a small self-contained CLI. Commands such as `help`, `version`, `info`, `themes`, and `update` run without a terminal or opening the editor:
+`gruv` is also a small self-contained CLI. Commands such as `help`, `version`, `info`, `themes`, `discord`, and `update` run without a terminal or opening the editor:
 
 ```sh
 # Update the installed binary in place from GitHub Releases
@@ -95,6 +95,9 @@ gruv update --check
 
 # Pin a release tag or a fork's repository
 gruv update --version v0.1.0 --repo OWNER/REPO
+
+# Print the full Discord Rich Presence onboarding guide and install the upload-ready logo
+gruv discord
 
 # Inspect the version, platform, matching release asset, executable, session path, and repository
 gruv version          # aliases: --version, -V
@@ -107,9 +110,10 @@ gruv help update
 |---|---|
 | `gruv [PATH]` | Launch the editor on `PATH` (a directory becomes the workspace root in the sidebar; a file opens in the current directory's workspace), or restore the saved session / fallback docs when omitted |
 | `gruv open [--] [PATH]` | Explicitly open a file or workspace folder as `PATH` (use `--` for file names starting with `-`, such as `gruv open -- -notes.blood`) |
+| `gruv discord` | Print the complete Discord Rich Presence onboarding guide with live setup status, install the embedded 512px `gruv-discord-logo.png` beside `settings.json`, and show its exact path and asset key. Supports `--help`; also see `gruv help discord` |
 | `gruv update [OPTIONS]` | Download the matching platform asset from the latest release or `--version TAG`, verify its `<asset>.sha256` sidecar when published, and atomically replace the running binary. The installed binary is left untouched on download or checksum failure. `--check` reports availability without installing. Options also accept `--version=TAG` and `--repo=OWNER/REPO`; environment overrides are `GRUV_VERSION`, `GRUV_REPO`, and `GRUV_BASE_URL` (default `https://github.com`). Downloads use `curl`, `wget`, or `fetch` on Unix and `curl.exe` or PowerShell on Windows. |
 | `gruv themes` | List all built-in themes plus custom themes discovered in the standard directories (or `GRUV_THEMES_DIR`) |
-| `gruv info` | Show version, platform, matching release asset, executable path, session file, repository, and release base URL |
+| `gruv info` | Show version, platform, matching release asset, executable path, session file, Discord logo path, repository, and release base URL |
 | `gruv version` | Print the installed version (`--version`, `-V`) |
 | `gruv help [COMMAND]` | Show general help or command-specific help (`--help`, `-h`) |
 
@@ -133,7 +137,7 @@ Command names take precedence over bare paths; open a file literally named `upda
 - **Ribbon** (bottom row) with live context (`file line:col` or sidebar help), context key hints, LSP server status (`lsp: clangd ready`, etc.), and transient status messages.
 - **Language & folder icons:** colored single-cell Nerd Font icons for folders (open/closed), special filenames (`.gitignore`, `README.md`, `Dockerfile`, `package.json`, `CMakeLists.txt`, `prism.json`, `prism-package.json`, `Facet`, etc.), and all 84 built-in languages (with the language registry as the fallback for every recognized extension and filename) in the sidebar, Trail Bar, and Quick Open lens. Requires a Nerd Font (verified with JetBrainsMono Nerd Font Mono).
 - **Command Palette** (`src/commands.blood`): open with `F1`, `Ctrl+Shift+P`, or `Alt+X` to search and run editor, file, view, HTML, settings, LSP, terminal, and keybind commands by keyboard or mouse, with subsequence fuzzy ranking, live shortcut hints, and a compact floating box. It includes `App: Settings`, `App: Reload Settings from Disk`, `View: Show All Keybindings`, `App: Edit Keybindings`, and the full capability-driven LSP command set.
-- **Discord Rich Presence** (`src/discord.blood`): optional activity card over local Discord IPC showing the active workspace and coding language (`<project> · <language>`), the required `Coding by hand` state line, and the Gruv logo with `Gruv` as editor/image label (also the Discord application title). Configure it from the Settings overlay (`Discord activity`, `Discord client ID`, `Discord logo asset`) or with `discord_enabled`, `discord_client_id`, and `discord_logo_asset` in `settings.json`; `GRUV_DISCORD_CLIENT_ID` supplies the application ID when the setting is empty. Without an application ID the client is a quiet no-op. On Linux/macOS it connects non-blocking to `discord-ipc-{0..9}` under the XDG runtime directory, Flatpak/Snap paths, or the temp directory, retries with backoff while Discord is closed, answers pings, updates when the language/project changes, and clears the activity on exit. Windows named-pipe IPC is not implemented yet.
+- **Discord Rich Presence** (`src/discord.blood`, `src/discord_logo.blood`): optional activity card over local Discord IPC showing the active workspace and coding language (`<project> · <language>`), the required `Coding by hand` state line, and the Gruv logo with `Gruv` as editor/image label (also the Discord application title). Run `gruv discord` for the full onboarding guide and status; it installs the embedded 512px `gruv-discord-logo.png` beside `settings.json` so the exact upload-ready PNG and asset key are always available. The editor also refreshes that installed logo automatically on startup. Configure activity from the Settings overlay (`Discord activity`, `Discord client ID`, `Discord logo asset`) or with `discord_enabled`, `discord_client_id`, and `discord_logo_asset` in `settings.json`; `GRUV_DISCORD_CLIENT_ID` supplies the application ID when the setting is empty. Without an application ID the client is a quiet no-op. On Linux/macOS it connects non-blocking to `discord-ipc-{0..9}` under the XDG runtime directory, Flatpak/Snap paths, or the temp directory, retries with backoff while Discord is closed, answers pings, updates when the language/project changes, and clears the activity on exit. Windows named-pipe IPC is not implemented yet.
 - **Central settings** (`src/settings.blood`): one `settings.json` controls theme, app/editor/terminal font families, custom theme directories, sidebar visibility/width, terminal height/shell, editor indentation, auto-close, auto-complete, LSP enablement, Nerd Font icons, keymap mode, Discord activity settings, and keybind overrides. Press `F7` (or run `App: Settings`) to edit every value live in a scrollable overlay, press `d` or `Delete` on a row to reset just that option to its default, or choose `Reset defaults` to restore everything; alternatively edit the JSON file directly: external changes are polled every 200 ms and reloaded automatically. Invalid JSON keeps the running configuration intact. The canonical path is `$XDG_CONFIG_HOME/gruv/settings.json`, `%APPDATA%\gruv\settings.json` on Windows, or `~/.config/gruv/settings.json`; override it with `GRUV_SETTINGS_FILE`. Partial files inherit defaults for omitted fields, and standard custom-theme directories stay loaded across settings reloads and resets.
 - **Remappable keybindings** (`src/keybinds.blood`): every command and terminal shortcut participates in one keybind registry. Press `F8` or run `View: Show All Keybindings` from the Command Palette to browse every shortcut in a scrollable overlay, and `F9` or `App: Edit Keybindings` (also reachable from the Settings overlay) to rebind: `Enter` captures a new chord, `Delete`/`Backspace` unbinds, `r` restores the default, and `Esc` cancels or closes. Overrides persist in central `settings.json` and remain compatible with `$XDG_CONFIG_HOME/gruv/keybindings.json` (or `~/.config/gruv/keybindings.json`), `%APPDATA%\gruv\keybindings.json` on Windows, or `.gruv/keybindings.json` as a fallback; override the legacy path with `GRUV_KEYBINDINGS_FILE`. Ctrl/Alt/Super (or a function key) is required for a binding so plain typing is never stolen.
 - **Themes:** Ember Darkroom remains the default (`src/palette.blood`, `design/palette.json`), with 35 built-in light and dark themes plus custom JSON themes selectable from the Command Palette (`src/themes.blood`). See [Themes](#themes).
@@ -381,8 +385,10 @@ The file supports `version`, `theme`, `app_font`, `editor_font`, `terminal_font`
 
 #### Discord Rich Presence setup
 
+Run `gruv discord` in a terminal for a guided, live-status walkthrough. It automatically installs `gruv-discord-logo.png` beside `settings.json` (normally `~/.config/gruv/gruv-discord-logo.png`) from the PNG embedded in the Gruv binary and prints the exact path and asset key to use. Starting the editor also refreshes that installed logo file.
+
 1. Create an application named `Gruv` in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its Application ID.
-2. Under **Rich Presence → Art Assets**, upload `design/brand/gruv-discord-logo.png` with the asset key `gruv_logo`.
+2. Under **Rich Presence → Art Assets**, upload the installed `gruv-discord-logo.png` shown by `gruv discord` (or `design/brand/gruv-discord-logo.png` from a source checkout) with the asset key `gruv_logo`.
 3. In Gruv, press `F7` and set `Discord client ID` to that Application ID (leave `Discord activity` on). Alternatively set `discord_client_id` in `settings.json` or export `GRUV_DISCORD_CLIENT_ID`. The `Discord logo asset` row can point at a different uploaded key if needed.
 4. Keep the Discord desktop app running locally. The activity shows `<workspace> · <language>`, `Coding by hand`, the `Gruv` logo image with `Gruv` as the editor/image label (and Discord application title), then clears when Gruv exits.
 
@@ -548,7 +554,7 @@ gruv/
 | File | Responsibility |
 |---|---|
 | `src/main.blood` | Entry point, capability `provide` block, CLI dispatch, editor non-TTY guard, `tui.Runtime` host loop, bracketed paste filter |
-| `src/cli.blood` | CLI argument parser and dispatch helpers: help/version/info/themes, platform asset selection, release URL fallback, SHA-256 sidecar verification, atomic self-update |
+| `src/cli.blood` | CLI argument parser and dispatch helpers: help/version/info/themes/discord guide, platform asset selection, release URL fallback, SHA-256 sidecar verification, atomic self-update |
 | `src/app.blood` | `App` state, layout constants, open/save/close/quit guards, key & mouse dispatch (Trail Bar only acts on left-button press), paste sanitizer |
 | `src/clipboard.blood` | Native OS clipboard read/write for Linux/BSD (`wl-clipboard`, `xclip`, `xsel`), macOS (`pbpaste`/`pbcopy`), and Windows (`powershell`/`pwsh`), with internal/OSC 52 fallback |
 | `src/buffer.blood` | `Buffer` wrapper over `ui.doc.Document`, selection/caret/grapheme motion, line cache, `syntax` checkpoints, custom lexer states, and semantic-token overlay |
@@ -566,7 +572,8 @@ gruv/
 | `src/lsp_client.blood` | Capability-driven stdio LSP client: JSON-RPC framing, negotiated UTF-8/16/32 positions & URIs, lifecycle and sync, semantic tokens, formatting/refactoring/rename/navigation/diagnostics/resolve requests, WorkspaceEdit apply, server requests and commands |
 | `src/prism_lang.blood` | Prism language-manifest parsing, discovery/polling, dynamic `LangDef`/`LexCfg`/`LspSpec` routing, and `--languages` server arguments |
 | `src/settings.blood` | Centralized `Settings` schema, platform/`GRUV_SETTINGS_FILE` path resolution, pretty JSON save, live apply/reload/polling, keybind mirroring, and Settings overlay keyboard/mouse handling |
-| `src/discord.blood` | Non-blocking local Discord Rich Presence IPC client, activity payload builders, language/project labels, reconnect backoff, ping/pong, clear and shutdown handling |
+| `src/discord.blood` | Non-blocking local Discord Rich Presence IPC client, activity payload builders, language/project labels, logo installation beside settings, reconnect backoff, ping/pong, clear and shutdown handling |
+| `src/discord_logo.blood` | Embedded base64 payload, byte count, and SHA-256 of the 512px Gruv Discord Rich Presence logo |
 | `src/semantic.blood` | LSP semantic-token legend mapping (standard, PrismX/Facet, future-name fallbacks), UTF-8/UTF-16/UTF-32 decoding, line lookup, and overlay over fallback syntax spans |
 | `src/commands.blood` | Command Palette catalog, subsequence scoring, open/close, live theme preview sync, keyboard & execution dispatch, live keybind hints |
 | `src/keybinds.blood` | Remappable keybind registry, chord parsing/formatting, viewer/editor state, mouse/keyboard navigation, rebound dispatch matching, JSON persistence |
@@ -575,7 +582,7 @@ gruv/
 | `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` and Prism handshake/completion/hover/definition/diagnostics roundtrips, HTML burst Enter |
 | `tests/prism_tests.blood` | Prism manifest parsing/discovery/routing/polling tests plus real Prism capability roundtrips: formatting, symbols, references, signature, highlights, folding, inlay hints, rename, lenses/links/code actions/resolves, workspace diagnostics, commands, custom manifest language |
 | `tests/settings_tests.blood` | Settings path resolution, partial JSON defaults, save/reload/invalid-file preservation, external polling, overlay keyboard/mouse edits, reset, keybind mirroring, startup load |
-| `tests/discord_tests.blood` | Discord activity labels/payloads, project/language/custom Prism/plain-text resolution, truncation, and real local Unix IPC handshake/update/ping/clear/shutdown roundtrip |
+| `tests/discord_tests.blood` | Discord activity labels/payloads, project/language/custom Prism/plain-text resolution, truncation, embedded logo install/refresh, `gruv discord` guide output/status, and real local Unix IPC handshake/update/ping/clear/shutdown roundtrip |
 | `tests/langs_tests.blood` | Language registry tests: 84-language uniqueness, path detection, Prism family metadata/icons/LSP specs, custom lexer tones/state, comment markers & block toggling, completion keywords |
 | `tests/reload_tests.blood` | External disk-change polling, clean reload with caret preservation, dirty conflict retention, and stamp sync tests |
 | `tests/semantic_tests.blood` | Semantic tone mapping, UTF-8/UTF-16/UTF-32 token decoding, and fallback-preserving overlay tests |

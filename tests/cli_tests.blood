@@ -75,6 +75,22 @@ test "cli parser supports help, version, info, and themes aliases" {
         .Invalid { message } => assert message.contains("unexpected argument"),
         _ => assert false,
     }
+    let discord: [str] = ["discord"]
+    assert parse_args(discord) == Action.Discord
+    let discord_help: [str] = ["discord", "--help"]
+    assert parse_args(discord_help) == Action.Help { topic: "discord" }
+    let help_discord: [str] = ["help", "discord"]
+    assert parse_args(help_discord) == Action.Help { topic: "discord" }
+    let discord_extra: [str] = ["discord", "extra"]
+    match parse_args(discord_extra) {
+        .Invalid { message } => assert message.contains("unexpected argument: extra"),
+        _ => assert false,
+    }
+    let discord_bad_opt: [str] = ["discord", "--nope"]
+    match parse_args(discord_bad_opt) {
+        .Invalid { message } => assert message.contains("unknown option for discord: --nope"),
+        _ => assert false,
+    }
     let unknown_opt: [str] = ["--nope"]
     match parse_args(unknown_opt) {
         .Invalid { message } => assert message.contains("unknown option: --nope"),
@@ -193,6 +209,7 @@ test "cli help and metadata text describe available commands" {
     assert general.contains("gruv ${VERSION}")
     assert general.contains("gruv [PATH]")
     assert general.contains("gruv open")
+    assert general.contains("gruv discord")
     assert general.contains("gruv update")
     assert general.contains("gruv themes")
     assert general.contains("gruv info")
@@ -207,6 +224,11 @@ test "cli help and metadata text describe available commands" {
     assert help_text("open").contains("workspace root")
     assert help_text("themes").contains("GRUV_THEMES_DIR")
     assert help_text("info").contains("session file")
+    assert help_text("info").contains("Discord logo path")
+    assert help_text("discord").contains("gruv discord")
+    assert help_text("discord").contains("gruv_logo")
+    assert help_text("discord").contains("Art Assets")
+    assert help_text("discord").contains("GRUV_DISCORD_CLIENT_ID")
     assert help_text("version").contains("gruv version")
     assert help_text("nope").contains("Unknown help topic: nope")
     assert help_topic_known("")
@@ -214,6 +236,7 @@ test "cli help and metadata text describe available commands" {
     assert help_topic_known("update")
     assert help_topic_known("themes")
     assert help_topic_known("info")
+    assert help_topic_known("discord")
     assert help_topic_known("version")
     assert help_topic_known("help")
     assert !help_topic_known("nope")

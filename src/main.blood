@@ -29,6 +29,7 @@ pub fn run_gruv() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.
         .Version => run_version(),
         .Info => run_info(root),
         .Themes => run_themes(root),
+        .Discord => run_discord(root),
         .Update { check, version_tag, repo } => run_update(check, version_tag, repo),
         .Invalid { message } => {
             std.sys.Stdio.eprintln("gruv: ${message}")
@@ -43,6 +44,7 @@ priv fn run_editor(target: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Std
     app.sidebar.rebuild()
     app.load_custom_themes_at_start()
     app.load_prism_languages_at_start()
+    let _ = ensure_discord_logo(root)
 
     let cfg = tui.RunConfig { title: "gruv", mouse: true, alt_screen: true, kitty: true, probes: true }
     let host: terminal.Host = tui.open_host(cfg)

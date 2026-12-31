@@ -11,6 +11,8 @@ pub const DISCORD_DEFAULT_LOGO: str = "gruv_logo"
 pub const DISCORD_EDITOR_NAME: str = "Gruv"
 pub const DISCORD_CODING_HAND: str = "Coding by hand"
 pub const DISCORD_RETRY_MS: u64 = 5000u64
+pub const DISCORD_LOGO_FILE_NAME: str = "gruv-discord-logo.png"
+pub const DISCORD_PORTAL_URL: str = "https://discord.com/developers/applications"
 
 pub struct DiscordClient {
     priv fd_raw: i32 = -1i32
@@ -72,6 +74,40 @@ pub fn discord_effective_logo(a: App) -> str {
     let configured = a.settings.discord_logo_asset.trim()
     if configured.is_empty() { return DISCORD_DEFAULT_LOGO }
     configured.clone()
+}
+
+/// Where `gruv discord` installs the upload-ready 512px logo PNG, beside the settings file.
+pub fn discord_logo_path(root: str) -> str needs { std.sys.Env } {
+    let settings_path = settings_file_path(root)
+    let parent = std.path.parent(settings_path) ?? ""
+    if parent.is_empty() { DISCORD_LOGO_FILE_NAME } else { std.path.join(parent, DISCORD_LOGO_FILE_NAME) }
+}
+
+/// Decodes the embedded Discord Rich Presence logo PNG from the installed binary.
+pub fn discord_logo_png() -> Vec<u8> {
+    let encoded: [u8] = DISCORD_LOGO_PNG_BASE64
+    std.enc.base64_decode_vec(encoded, .Standard) ?? []
+}
+
+/// Installs or refreshes the Discord logo PNG beside the settings file and returns its path.
+pub fn ensure_discord_logo(root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = discord_logo_path(root)
+    let bytes = discord_logo_png()
+    if bytes.is_empty() || bytes.len() != DISCORD_LOGO_PNG_BYTES {
+        return Option<str>.None
+    }
+    let existing: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    match existing {
+        .Some(data) => if std.bytes.eq(data.view_of(), bytes.view_of()) { return Option<str>.Some(path) },
+        .None => (),
+    }
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        let made = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+        if !made { return Option<str>.None }
+    }
+    let wrote = try { std.sys.Fs.write(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
+    if wrote { Option<str>.Some(path) } else { Option<str>.None }
 }
 
 fn discord_truncate(text: str, max_bytes: u64) -> str {
