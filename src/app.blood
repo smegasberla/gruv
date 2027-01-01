@@ -376,11 +376,17 @@ pub fn App.ensure_active_visible(mut a: App) {
 pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
     if a.buffers.is_empty() { return false }
     let i = a.active
-    let text = a.buffers[i].doc.to_str()
+    let original = a.buffers[i].doc.to_str()
+    let formatted = format_c_macros_for_buffer(a.buffers[i], original)
+    let needs_format = formatted != original
+    let write_text = if needs_format { formatted.clone() } else { original.clone() }
     let path = a.buffers[i].path.clone()
     let nm = a.buffers[i].display_name()
-    match (try std.sys.Fs.write(path, std.bytes.of_str(text))) {
+    match (try std.sys.Fs.write(path, std.bytes.of_str(write_text))) {
         .Ok(_) => {
+            if needs_format {
+                a.buffers[i].apply_formatted_text(formatted)
+            }
             a.buffers[i].mark_saved()
             match file_stamp_at(path) {
                 .Some(st) => a.buffers[i].disk_stamp = st,
@@ -389,7 +395,7 @@ pub fn App.save_active(mut a: App) -> bool needs { std.sys.Fs } {
             a.buffers[i].conflict_stamp = FileStamp {}
             if a.sidebar.visible { a.sidebar.rebuild() }
             a.lsp_save_now = true
-            a.status = "saved ${nm}"
+            a.status = if needs_format { "saved ${nm} (macros formatted)" } else { "saved ${nm}" }
             true
         },
         .Err(_) => {
@@ -1419,10 +1425,12 @@ pub fn App.handle_key(mut a: App, code: u32, mods: u8, kind: u8) -> bool needs {
         return false
     }
     if code == terminal.KEY_ENTER || code == 13 {
-        if a.settings.auto_close {
-            autoclose_newline(mut a.buffers[i])
-        } else {
-            a.buffers[i].insert_text("\n")
+        if !macro_enter(mut a.buffers[i]) {
+            if a.settings.auto_close {
+                autoclose_newline(mut a.buffers[i])
+            } else {
+                a.buffers[i].insert_text("\n")
+            }
         }
         a.lsp_on_type_now = 0u8
         a.status = ""

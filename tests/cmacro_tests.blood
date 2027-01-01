@@ -1,0 +1,221 @@
+namespace gruv
+
+test "C-family macro formatter normalizes continuations and preserves nested indentation" {
+    let src = "#define MIN(a, b)\\\n  ((a) < (b) ? (a) : (b))   \n"
+    let want = "#define MIN(a, b) \\\n    ((a) < (b) ? (a) : (b))\n"
+    let got = format_c_macros_text(src, 4)
+    assert got == want
+    assert format_c_macros_text(got, 4) == want
+
+    let nested = "#define TWICE(x) do {\\\n    work(x);\\\n} while (0)\n"
+    let nested_want = "#define TWICE(x) do { \\\n        work(x); \\\n    } while (0)\n"
+    let nested_got = format_c_macros_text(nested, 4)
+    assert nested_got == nested_want
+    assert format_c_macros_text(nested_got, 4) == nested_want
+
+    let tokens = "#define CAT(a, b) a##b\n#define STR(x) #x\n"
+    assert format_c_macros_text(tokens, 4) == tokens
+
+    let multi_tokens = "#define CAT(a, b)\\\n  a##b   \n#define STR(x)\\\n  #x\n"
+    let multi_tokens_want = "#define CAT(a, b) \\\n    a##b\n#define STR(x) \\\n    #x\n"
+    assert format_c_macros_text(multi_tokens, 4) == multi_tokens_want
+    assert format_c_macros_text(multi_tokens_want, 4) == multi_tokens_want
+
+    let single = "#define ONE 1   \nint x = 1;  \n"
+    assert format_c_macros_text(single, 4) == "#define ONE 1\nint x = 1;  \n"
+}
+
+test "macro formatter protects string literal whitespace comments and CRLF" {
+    let mut_string = "#define MSG \"Hello \\   \n  world\"\n"
+    let string_want = "#define MSG \"Hello \\\n  world\"\n"
+    assert format_c_macros_text(mut_string, 4) == string_want
+    assert format_c_macros_text(string_want, 4) == string_want
+
+    let comment = "/*\n#define FAKE(x)\\\n  body\n*/\n"
+    assert format_c_macros_text(comment, 4) == comment
+
+    let crlf = "#define X(a)\\\r\n  a   \r\n"
+    let crlf_want = "#define X(a) \\\r\n    a\r\n"
+    assert format_c_macros_text(crlf, 4) == crlf_want
+    assert format_c_macros_text(crlf_want, 4) == crlf_want
+}
+
+test "C-family detection covers C CPP and Objective-C only" {
+    assert is_c_family_lang("c")
+    assert is_c_family_lang("cpp")
+    assert is_c_family_lang("objc")
+    assert !is_c_family_lang("python")
+    assert !is_c_family_lang("blood")
+    let txt = Buffer.new("/tmp/note.txt", "#define FAKE(x)\\\n  body\n")
+    let raw = txt.doc.to_str()
+    assert format_c_macros_for_buffer(txt, raw) == raw
+}
+
+test "macro Enter inserts slashes splits lines and terminates on empty line" {
+    let b = Buffer.new("/tmp/main.c", "#define SQUARE(x)")
+    b.set_caret(b.doc.len(), false)
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define SQUARE(x) \\\n    "
+    assert b.caret == b.doc.len()
+
+    b.insert_text("((x) * (x))")
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define SQUARE(x) \\\n    ((x) * (x)) \\\n    "
+    assert b.caret == b.doc.len()
+
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define SQUARE(x) \\\n    ((x) * (x))\n"
+    assert b.caret == b.doc.len()
+
+    let ind = Buffer.new("/tmp/ind.c", "    #define F(x)")
+    ind.set_caret(ind.doc.len(), false)
+    assert macro_enter(mut ind)
+    assert ind.doc.to_str() == "    #define F(x) \\\n        "
+    assert macro_enter(mut ind)
+    assert ind.doc.to_str() == "    #define F(x)\n    "
+
+    let split = Buffer.new("/tmp/split.c", "#define ADD(a, b) ((a) + (b)) \\")
+    let body_pos = split.doc.to_str().find("(b)") ?? 0
+    split.set_caret(body_pos, false)
+    assert macro_enter(mut split)
+    let split_want = "#define ADD(a, b) ((a) + \\\n    (b))"
+    assert split.doc.to_str() == split_want
+    assert split.caret == (split_want.find("(b)") ?? 0)
+
+    let existing = Buffer.new("/tmp/cont.c", "#define X foo \\   ")
+    existing.set_caret(existing.doc.len(), false)
+    assert macro_enter(mut existing)
+    assert existing.doc.to_str() == "#define X foo \\\n    "
+
+    let continued = Buffer.new("/tmp/cont2.c", "#define X foo \\\n    bar \\")
+    continued.set_caret(continued.doc.len(), false)
+    assert macro_enter(mut continued)
+    assert continued.doc.to_str() == "#define X foo \\\n    bar \\\n    "
+
+    let tight = Buffer.new("/tmp/tight.c", "#define X foo\\")
+    tight.set_caret(tight.doc.len(), false)
+    assert macro_enter(mut tight)
+    assert tight.doc.to_str() == "#define X foo\\\n    "
+
+    let str_cont = Buffer.new("/tmp/str.c", "#define MSG \"Hi  \\")
+    str_cont.set_caret(str_cont.doc.len(), false)
+    assert macro_enter(mut str_cont)
+    assert str_cont.doc.to_str() == "#define MSG \"Hi  \\\n"
+    assert str_cont.caret == str_cont.doc.len()
+
+    let str_open = Buffer.new("/tmp/str2.c", "#define MSG \"abc")
+    str_open.set_caret(str_open.doc.len(), false)
+    assert macro_enter(mut str_open)
+    assert str_open.doc.to_str() == "#define MSG \"abc\\\n"
+    assert str_open.caret == str_open.doc.len()
+
+    let cmt = Buffer.new("/tmp/cmt.c", "#define LOG(x) do { // note")
+    cmt.set_caret(cmt.doc.len(), false)
+    assert macro_enter(mut cmt)
+    assert cmt.doc.to_str() == "#define LOG(x) do { /* note */ \\\n    "
+
+    let cmt_cont = Buffer.new("/tmp/cmt2.c", "#define F(x) \\\n    // body note")
+    cmt_cont.set_caret(cmt_cont.doc.len(), false)
+    assert macro_enter(mut cmt_cont)
+    assert cmt_cont.doc.to_str() == "#define F(x) \\\n    /* body note */ \\\n    "
+
+    let cmt_safe = Buffer.new("/tmp/cmt3.c", "#define F(x) // bad */ note")
+    cmt_safe.set_caret(cmt_safe.doc.len(), false)
+    assert macro_enter(mut cmt_safe)
+    assert cmt_safe.doc.to_str() == "#define F(x) /* bad * / note */ \\\n    "
+
+    let plain = Buffer.new("/tmp/plain.c", "int x = 1;")
+    plain.set_caret(plain.doc.len(), false)
+    assert !macro_enter(mut plain)
+    assert plain.doc.to_str() == "int x = 1;"
+}
+
+test "App Enter and Ctrl+S drive C macro editing and save formatting" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("gruv-cmacro-keys")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("main.c")?
+        std.sys.write_text(path, "")?
+        let app = App.new(td.path())
+        app.cols = 120
+        app.rows = 40
+        assert app.open_path(path)
+
+        for ch in "#define MAX(a, b)".chars() {
+            let _ = app.handle_key(ch, 0, terminal.KEY_PRESS)
+        }
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.lsp_on_type_now == 0u8
+        assert app.buffers[0].doc.to_str() == "#define MAX(a, b) \\\n    "
+
+        for ch in "((a) > (b) ? (a) : (b))".chars() {
+            let _ = app.handle_key(ch, 0, terminal.KEY_PRESS)
+        }
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        assert app.lsp_on_type_now == 0u8
+        assert app.buffers[0].doc.to_str() == "#define MAX(a, b) \\\n    ((a) > (b) ? (a) : (b)) \\\n    "
+        let _ = app.handle_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS)
+        let closed = "#define MAX(a, b) \\\n    ((a) > (b) ? (a) : (b))\n"
+        assert app.buffers[0].doc.to_str() == closed
+        assert app.buffers[0].caret == app.buffers[0].doc.len()
+
+        assert app.buffers[0].insert_text("#define BAD(x)\\\n  x\n")
+        let _ = app.handle_key('s', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        let want = "#define MAX(a, b) \\\n    ((a) > (b) ? (a) : (b))\n#define BAD(x) \\\n    x\n"
+        assert app.buffers[0].doc.to_str() == want
+        assert std.sys.Fs.read_text(path)? == want
+        assert !app.buffers[0].is_dirty()
+        assert app.status.contains("saved")
+        assert app.status.contains("macros formatted")
+    }
+}
+
+test "saving C++ formats macros preserves caret and stays undoable" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-cmacro-save")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("macros.cpp")?
+        let original = "#define MIN(a, b)\\\n  ((a) < (b) ? (a) : (b))   \nint f(int x) { return x; }  \n"
+        let want = "#define MIN(a, b) \\\n    ((a) < (b) ? (a) : (b))\nint f(int x) { return x; }  \n"
+        std.sys.write_text(path, original)?
+        let app = App.new(td.path())
+        app.cols = 120
+        app.rows = 40
+        assert app.open_path(path)
+        let body_pos = original.find("((a)") ?? 0
+        app.buffers[0].set_caret(body_pos, false)
+        assert app.save_active()
+        assert app.buffers[0].doc.to_str() == want
+        assert std.sys.Fs.read_text(path)? == want
+        assert !app.buffers[0].is_dirty()
+        assert app.status.contains("macros formatted")
+        assert app.buffers[0].caret == (want.find("((a)") ?? 0)
+        assert app.buffers[0].disk_stamp == (file_stamp_at(path) ?? FileStamp {})
+        assert !app.poll_external_changes()
+
+        assert app.buffers[0].undo()
+        assert app.buffers[0].doc.to_str() == original
+        assert app.buffers[0].is_dirty()
+        assert app.buffers[0].redo()
+        assert app.buffers[0].doc.to_str() == want
+        assert !app.buffers[0].is_dirty()
+    }
+}
+
+test "non C files ignore fake macro formatting on save" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-cmacro-txt")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("note.txt")?
+        let raw = "#define FAKE(x)\\\n  body   \n"
+        std.sys.write_text(path, raw)?
+        let app = App.new(td.path())
+        app.cols = 120
+        app.rows = 40
+        assert app.open_path(path)
+        assert app.save_active()
+        assert std.sys.Fs.read_text(path)? == raw
+        assert app.buffers[0].doc.to_str() == raw
+        assert app.status == "saved note.txt"
+    }
+}

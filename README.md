@@ -125,6 +125,7 @@ Command names take precedence over bare paths; open a file literally named `upda
 
 - **Always-writing editor core** on `ui.doc.Document`: bounded undo/redo history that groups consecutive typing and single-character deletions so one undo removes a whole typed or backspaced run (saving closes the active group; selection replacements and structural edits stay atomic), CRLF normalization, auto-indent on `Enter` (2 spaces for `.blood`, 4 otherwise), tab-to-space insertion, grapheme-safe caret movement, Shift selection, word motion, and scroll-to-caret.
 - **Auto-closing brackets, quotes & HTML tags** (`src/autoclose.blood`): pairs `()`, `[]`, `{}`, `""`, `''`, and backticks; type-over closing pairs; wrap selection; smart pair Backspace; `Enter` between a pair or `<tag></tag>` expands onto indented lines; typing `>` in markup files (HTML, XML, Vue, Svelte, Astro, JSX/TSX) inserts `</tag>` and places the caret between tags (void elements such as `<br>` and `<img>` stay unclosed). Pairing is skipped inside each language's line comments (`//`, `#`, `--`, `;`, `%`, `!`, `<!--`) and strings; `'` is left plain in Markdown, `.txt`, Lisp, Scheme, and Clojure.
+- **C/C++ macro editing** (`src/cmacro.blood`): in C, C++, and Objective-C files, pressing `Enter` inside a `#define` block inserts the trailing continuation `\`, splits at the caret, and indents the next line; pressing `Enter` on an empty continuation line finishes the macro and removes the previous line's `\`. Pressing `Enter` on an already-continued line does not duplicate the backslash, whitespace inside string literals is left alone, and a trailing `//` comment on a macro line is converted to `/* ... */` before adding `\` so the next continuation line is not swallowed by the comment. Saving any C-family file automatically formats every `#define` block with canonical ` \` continuations, base indentation plus preserved relative nesting, and trimmed trailing whitespace. Formatting leaves non-macro code untouched, skips `#define`-like lines inside block comments, keeps the caret/selection in place, is a single undo step, and shows `macros formatted` in the status bar when it changes the document.
 - **Safety guards:** `Ctrl+N` prompts for a real project file name (never an auto-named `untitled-*.blood` scratch buffer) and refuses to overwrite an existing file. Launching Gruv or closing the last open buffer leaves the workspace empty instead of synthesizing an `untitled-<n>.blood` buffer. First `Ctrl+Q` or `Ctrl+W` on unsaved work only arms a confirmation and explains it on the Ribbon; pressing it a second time discards. Any other key disarms the `Ctrl+Q` guard.
 - **Input robustness:** bracketed paste (`CSI 200~ … CSI 201~`) is intercepted before key decoding and inserted as one sanitized edit; control characters, C0/C1 controls, noncharacters, and Kitty private-use keycodes (`0xE000..0xF8FF`) are never inserted as stray glyphs. Symbols such as `#` and `<` work in both legacy and Kitty CSI `u` terminals (including sequences without associated text via a US Shift-symbol map), keypad digits/operators map cleanly (`57399..57416`), and AltGr (`Ctrl+Alt`) symbols insert without triggering Ctrl shortcuts. Under the Kitty keyboard protocol, characters are taken from the terminal's reported text as-is (without re-applying a US Shift map), so non-US layouts where `;` or `:` require `Shift` (such as Italian `Shift+,` for `;`) insert the right symbol.
 
@@ -285,7 +286,7 @@ Gruv requires an interactive terminal (TTY) when launching the editor. Running t
 | Key | Action |
 |---|---|
 | Printable characters | Insert immediately (no mode switch) |
-| `Enter` | Insert newline with auto-indent, or expand `{|}`, `(|)`, `[|]`, and `<tag>|</tag>` pairs onto indented lines (accepts completion while popup is open) |
+| `Enter` | Insert newline with auto-indent, or expand `{|}`, `(|)`, `[|]`, and `<tag>|</tag>` pairs onto indented lines (accepts completion while popup is open); inside a C/C++ `#define`, continues the macro with `\` and indents the next line, or ends it on an empty continuation line |
 | `Tab` | Insert indentation spaces (accepts highlighted completion while popup is open) |
 | `Backspace` / `Delete` | Delete previous / next grapheme cluster, selection, or an empty pair `(|)` as one step |
 | `Ctrl+Backspace` / `Ctrl+Delete` | Delete previous / next word |
@@ -296,7 +297,7 @@ Gruv requires an interactive terminal (TTY) when launching the editor. Running t
 | `Ctrl+A` | Select all |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste through the real OS clipboard when available (with internal clipboard and OSC 52 fallback); pasted text is sanitized |
 | `Esc` | Close completion / hover / palette first, then collapse selection or clear status message |
-| `Ctrl+S` | Save active buffer |
+| `Ctrl+S` | Save active buffer (C/C++ macro blocks are formatted automatically) |
 | `Ctrl+W` | Close active buffer (press twice to discard unsaved changes; each Trail pill also has a clickable `×`) |
 | `Ctrl+N` | Prompt for a new file name (on the Ribbon/sidebar) and create it on disk, then open it — works from code or sidebar focus, refuses to overwrite existing files, `Esc` cancels |
 | `Alt+Tab` / `Alt+Shift+Tab` | Next / previous open buffer (`Ctrl+Tab` / `Ctrl+PageDown` / `Ctrl+PageUp` also switch) |
@@ -339,6 +340,7 @@ Switching focus never hides the sidebar; an accent `● focus` badge marks sideb
 - `Backspace` between an empty pair removes both characters at once.
 - `Enter` with the caret directly inside `()`, `[]`, `{}`, or `<tag></tag>` creates an indented body line and places the closing delimiter on its own line at the opening line's indent.
 - In HTML-like files (`.html`, `.htm`, `.xhtml`, `.xml`, `.svg`, `.vue`, `.svelte`, `.jsx`, `.tsx`), typing `>` after a non-void opening tag inserts its `</tag>` and places the caret inside. Void elements (`area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track`, `wbr`), self-closing `/>`, closing `</…>`, and comparisons like `a < b` are never closed. Use `HTML: Close Tag at Cursor` in the palette for an explicit close.
+- In C, C++, and Objective-C files, `Enter` inside a `#define` macro adds the trailing continuation `\`, splits at the caret, and indents the next continuation line. Pressing `Enter` on an empty continuation line ends the macro and removes the previous line's trailing `\`. A trailing `//` comment on a macro line is converted to `/* ... */` before continuing, keeping the next line active. Saving formats every `#define` block automatically: continuations get a canonical ` \`, continuation lines align to the directive indent plus one indent level while preserving relative nesting, and trailing spaces are removed. String-literal whitespace inside continued strings is preserved, and non-macro lines and `#define` text inside block comments are not touched.
 
 ### Command Palette
 
@@ -505,6 +507,7 @@ gruv/
 │   ├── buffer.blood               Buffer over ui.doc.Document
 │   ├── clipboard.blood            cross-OS clipboard read/write with fallback
 │   ├── cli.blood                  CLI parsing, help/info/themes output, and release updater
+│   ├── cmacro.blood               C/C++ macro Enter continuation and save formatting
 │   ├── commands.blood             Command Palette
 │   ├── icons.blood                Nerd Font icon mapping
 │   ├── keybinds.blood             Remappable shortcut registry, viewer/editor, persistence
@@ -529,6 +532,7 @@ gruv/
 │   ├── buffer_tests.blood
 │   ├── clipboard_tests.blood
 │   ├── cli_tests.blood
+│   ├── cmacro_tests.blood
 │   ├── features_tests.blood
 │   ├── icons_tests.blood
 │   ├── keybind_tests.blood
@@ -569,6 +573,7 @@ gruv/
 | `src/themes.blood` | Built-in theme registry, palette construction, custom JSON theme parsing/loading (optional base inheritance and neutral base-free default), live palette preview/commit/cancel helpers |
 | `src/session.blood` | Session JSON schema, config path resolution, save/restore of theme, open buffers, active tab, cursor/view and sidebar state (persists committed theme during previews) |
 | `src/autoclose.blood` | Pair/quote auto-closing, type-over, selection wrapping, pair Backspace, smart `Enter`, HTML tag closing & void-tag rules |
+| `src/cmacro.blood` | C/C++/Objective-C `#define` detection, macro-aware `Enter` continuations and indentation, automatic macro formatting on save, caret-preserving formatted replacement |
 | `src/lsp.blood` | Multi-language server mapping & binary lookup (with fallbacks), local IntelliSense candidates from the language registry, completion filtering/acceptance, hover/diagnostic UI state |
 | `src/lsp_client.blood` | Capability-driven stdio LSP client: JSON-RPC framing, negotiated UTF-8/16/32 positions & URIs, lifecycle and sync, semantic tokens, formatting/refactoring/rename/navigation/diagnostics/resolve requests, WorkspaceEdit apply, server requests and commands |
 | `src/prism_lang.blood` | Prism language-manifest parsing, discovery/polling, dynamic `LangDef`/`LexCfg`/`LspSpec` routing, and `--languages` server arguments |
@@ -581,6 +586,7 @@ gruv/
 | `src/term_panel.blood` | Integrated terminal: `TermHost` PTY lifecycle, shell resolution, VT snapshot painting, terminal key/mouse encoding, panel geometry and `App` terminal state |
 | `tests/keybind_tests.blood` | Keybind registry coverage (terminal, resize and keybind commands), palette launch, painted viewer/editor, rebind/unbind/reset persistence, mouse navigation, Ctrl+T terminal hide/open and terminal command dispatch |
 | `tests/features_tests.blood` | Feature tests: palette keys/mouse/filtering, LSP helpers & local completion, real `clangd` and Prism handshake/completion/hover/definition/diagnostics roundtrips, HTML burst Enter |
+| `tests/cmacro_tests.blood` | C/C++ macro tests: Enter continuation/splitting/termination, indentation, string/comment protection, CRLF handling, automatic save formatting, caret preservation, undo/redo, and non-C isolation |
 | `tests/prism_tests.blood` | Prism manifest parsing/discovery/routing/polling tests plus real Prism capability roundtrips: formatting, symbols, references, signature, highlights, folding, inlay hints, rename, lenses/links/code actions/resolves, workspace diagnostics, commands, custom manifest language |
 | `tests/settings_tests.blood` | Settings path resolution, partial JSON defaults, save/reload/invalid-file preservation, external polling, overlay keyboard/mouse edits, reset, keybind mirroring, startup load |
 | `tests/discord_tests.blood` | Discord activity labels/payloads, Windows named-pipe candidates/override, project/language/custom Prism/plain-text resolution, truncation, embedded logo install/refresh, `gruv discord` guide output/status, and real local Unix IPC handshake/update/ping/clear/shutdown roundtrip |
