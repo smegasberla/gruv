@@ -112,7 +112,7 @@ test "macro Enter inserts slashes splits lines and terminates on empty line" {
     let cmt = Buffer.new("/tmp/cmt.c", "#define LOG(x) do { // note")
     cmt.set_caret(cmt.doc.len(), false)
     assert macro_enter(mut cmt)
-    assert cmt.doc.to_str() == "#define LOG(x) do { /* note */ \\\n    "
+    assert cmt.doc.to_str() == "#define LOG(x) do { /* note */ \\\n        "
 
     let cmt_cont = Buffer.new("/tmp/cmt2.c", "#define F(x) \\\n    // body note")
     cmt_cont.set_caret(cmt_cont.doc.len(), false)
@@ -217,5 +217,273 @@ test "non C files ignore fake macro formatting on save" {
         assert std.sys.Fs.read_text(path)? == raw
         assert app.buffers[0].doc.to_str() == raw
         assert app.status == "saved note.txt"
+    }
+}
+
+test "macro Enter keeps whitespace-only continuation lines active unless it is the exact placeholder" {
+    let ws = Buffer.new("/tmp/ws.c", "#define X \\\n    foo \\\n     ")
+    ws.set_caret(ws.doc.len(), false)
+    assert macro_enter(mut ws)
+    assert ws.doc.to_str() == "#define X \\\n    foo \\\n     \\\n    "
+    assert macro_enter(mut ws)
+    assert ws.doc.to_str() == "#define X \\\n    foo\n"
+
+    let tabs = Buffer.new("/tmp/ws-tab.c", "#define X \\\n    foo \\\n\t")
+    tabs.set_caret(tabs.doc.len(), false)
+    assert macro_enter(mut tabs)
+    assert tabs.doc.to_str() == "#define X \\\n    foo \\\n\t\\\n    "
+
+    let mid = Buffer.new("/tmp/ws-mid.c", "#define X \\\n    foo \\\n    ")
+    let mid_line = (mid.doc.to_str().len() - 4u64)
+    mid.set_caret(mid_line, false)
+    assert macro_enter(mut mid)
+    assert mid.doc.to_str() == "#define X \\\n    foo \\\n    \\\n    "
+}
+
+test "macro Enter does not terminate whitespace continuation inside literals and comments" {
+    let str = Buffer.new("/tmp/str-ws.c", "#define S \"abc \\\n")
+    str.set_caret(str.doc.len(), false)
+    assert macro_enter(mut str)
+    assert str.doc.to_str() == "#define S \"abc \\\n\\\n"
+    assert !str.doc.to_str().ends_with("abc \n")
+
+    let block = Buffer.new("/tmp/block-ws.c", "#define C /* note \\\n")
+    block.set_caret(block.doc.len(), false)
+    assert macro_enter(mut block)
+    assert block.doc.to_str() == "#define C /* note \\\n\\\n    "
+
+    let raw = Buffer.new("/tmp/raw-ws.cpp", "#define R R\"tag(x \\\n")
+    raw.set_caret(raw.doc.len(), false)
+    assert macro_enter(mut raw)
+    assert raw.doc.to_str() == "#define R R\"tag(x \\\n\\\n"
+}
+
+test "macro Enter keeps CRLF endings and preserves continuation chains when splitting" {
+    let crlf = Buffer.new("/tmp/crlf.c", "#define X(a)\r\n")
+    let crlf_end = crlf.doc.to_str().find("\r") ?? 0
+    crlf.set_caret(crlf_end, false)
+    assert macro_enter(mut crlf)
+    assert crlf.doc.to_str() == "#define X(a) \\\r\n    \r\n"
+
+    let chain = Buffer.new("/tmp/chain.c", "#define X foo bar \\\n    baz \\\n    qux\n")
+    let foo_pos = (chain.doc.to_str().find("foo") ?? 0) + 3u64
+    chain.set_caret(foo_pos, false)
+    assert macro_enter(mut chain)
+    let chain_want = "#define X foo \\\n    bar \\\n    baz \\\n    qux\n"
+    assert chain.doc.to_str() == chain_want
+    assert chain.caret == (chain_want.find("bar") ?? 0)
+
+    let at_end = Buffer.new("/tmp/chain-end.c", "#define X foo \\\n    baz\n")
+    let line0_end = (at_end.doc.to_str().find("foo") ?? 0) + 5u64
+    at_end.set_caret(line0_end, false)
+    assert macro_enter(mut at_end)
+    assert at_end.doc.to_str() == "#define X foo \\\n    \\\n    baz\n"
+}
+
+test "macro Enter converts and splits line comments safely" {
+    let mid = Buffer.new("/tmp/mid-cmt.c", "#define F(x) do { // alpha beta")
+    let alpha_end = (mid.doc.to_str().find("alpha") ?? 0) + 5u64
+    mid.set_caret(alpha_end, false)
+    assert macro_enter(mut mid)
+    let mid_want = "#define F(x) do { /* alpha */ \\\n        /* beta */"
+    assert mid.doc.to_str() == mid_want
+    assert mid.caret == (mid_want.find("beta") ?? 0)
+
+    let empty = Buffer.new("/tmp/empty-cmt.c", "#define E //")
+    empty.set_caret(empty.doc.len(), false)
+    assert macro_enter(mut empty)
+    assert empty.doc.to_str() == "#define E /* */ \\\n    "
+
+    let url = Buffer.new("/tmp/url.c", "#define URL \"http://example.com\"")
+    url.set_caret(url.doc.len(), false)
+    assert macro_enter(mut url)
+    assert url.doc.to_str() == "#define URL \"http://example.com\" \\\n    "
+
+    let inline_cmt = Buffer.new("/tmp/inline-cmt.c", "#define F(x) foo // tail")
+    let slash_pos = inline_cmt.doc.to_str().find("//") ?? 0
+    inline_cmt.set_caret(slash_pos, false)
+    assert macro_enter(mut inline_cmt)
+    assert inline_cmt.doc.to_str() == "#define F(x) foo \\\n    // tail"
+    inline_cmt.set_caret(inline_cmt.doc.len(), false)
+    assert macro_enter(mut inline_cmt)
+    assert inline_cmt.doc.to_str() == "#define F(x) foo \\\n    /* tail */ \\\n    "
+}
+
+test "macro Enter tracks nested braces and outdents after closing braces" {
+    let b = Buffer.new("/tmp/brace.c", "#define LOG(x) do {")
+    b.set_caret(b.doc.len(), false)
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define LOG(x) do { \\\n        "
+    assert b.caret == b.doc.len()
+
+    b.insert_text("work(x);")
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define LOG(x) do { \\\n        work(x); \\\n        "
+
+    b.insert_text("}")
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define LOG(x) do { \\\n        work(x); \\\n        } \\\n    "
+    let formatted = format_c_macros_text(b.doc.to_str(), 4)
+    assert formatted == "#define LOG(x) do { \\\n        work(x); \\\n    } \\\n"
+    assert format_c_macros_text(formatted, 4) == formatted
+}
+
+test "formatter normalizes brace nesting, overindentation, tabs, and manual relative indentation" {
+    let nested = "#define LOG(x) do {\\\n    work(x);   \\\n} while (0)\n"
+    let nested_want = "#define LOG(x) do { \\\n        work(x); \\\n    } while (0)\n"
+    assert format_c_macros_text(nested, 4) == nested_want
+    assert format_c_macros_text(nested_want, 4) == nested_want
+
+    let over = "#define X \\\n        foo \\\n        bar\n"
+    let over_want = "#define X \\\n    foo \\\n    bar\n"
+    assert format_c_macros_text(over, 4) == over_want
+    assert format_c_macros_text(over_want, 4) == over_want
+
+    let deeper = "#define X \\\n    foo \\\n        bar\n"
+    assert format_c_macros_text(deeper, 4) == deeper
+    assert format_c_macros_text(deeper, 4) == deeper
+
+    let tabs = "#define X \\\n\tfoo   \\\n\t\tbar\n"
+    let tabs_want = "#define X \\\n    foo \\\n        bar\n"
+    assert format_c_macros_text(tabs, 4) == tabs_want
+    assert format_c_macros_text(tabs_want, 4) == tabs_want
+
+    let close = "#define X do { \\\n        work(); \\\n        } while (0)\n"
+    let close_want = "#define X do { \\\n        work(); \\\n    } while (0)\n"
+    assert format_c_macros_text(close, 4) == close_want
+    assert format_c_macros_text(close_want, 4) == close_want
+}
+
+test "formatter preserves comment alignment, raw strings, digit separators, and mixed endings" {
+    let comments = "#define X /* start \\\n     * mid \\\n     */ \\\n    body\n"
+    assert format_c_macros_text(comments, 4) == comments
+    assert format_c_macros_text(comments, 4) == comments
+
+    let raw_macro = "#define RAW R\"tag(first \\\n    \\\nsecond)tag\"\n"
+    assert format_c_macros_text(raw_macro, 4) == raw_macro
+    assert format_c_macros_text(raw_macro, 4) == raw_macro
+
+    let raw_text = "const char *s = R\"tag(\n#define FAKE(x)\\\n  body\n)tag\";\n"
+    assert format_c_macros_text(raw_text, 4) == raw_text
+
+    let continued_string = "const char *s = \"abc\\\n#define FAKE(x) \\\n  body\n\";\n"
+    assert format_c_macros_text(continued_string, 4) == continued_string
+
+    let escaped_splice = "#define S \"x\\\\\n\" y\"   \\\n    body\n"
+    let escaped_want = "#define S \"x\\\\\n\" y\" \\\n    body\n"
+    assert format_c_macros_text(escaped_splice, 4) == escaped_want
+    assert format_c_macros_text(escaped_want, 4) == escaped_want
+
+    let digits = "#define N 1'000   \\\n   + 2'000   \n"
+    let digits_want = "#define N 1'000 \\\n    + 2'000\n"
+    assert format_c_macros_text(digits, 4) == digits_want
+    assert format_c_macros_text(digits_want, 4) == digits_want
+
+    let mixed = "#define A(x)\\\r\n  x   \n#define B(y)\\\n  y   \r\n"
+    let mixed_want = "#define A(x) \\\r\n    x\n#define B(y) \\\n    y\r\n"
+    assert format_c_macros_text(mixed, 4) == mixed_want
+    assert format_c_macros_text(mixed_want, 4) == mixed_want
+
+    let eof = "#define E(x)\\\n  x   \nlast"
+    assert format_c_macros_text(eof, 4) == "#define E(x) \\\n    x\nlast"
+}
+
+test "formatter handles multiple macros above and below fake defines in comments" {
+    let stacked = "#define A(x)\\\n  x   \n#define B(y)\\\n  y + 1   \nint z;\n"
+    let stacked_want = "#define A(x) \\\n    x\n#define B(y) \\\n    y + 1\nint z;\n"
+    assert format_c_macros_text(stacked, 4) == stacked_want
+    assert format_c_macros_text(stacked_want, 4) == stacked_want
+
+    let commented = "/*\n#define FAKE(x)\\\n  body\n*/\n#define REAL(x)\\\n  x\n"
+    let commented_want = "/*\n#define FAKE(x)\\\n  body\n*/\n#define REAL(x) \\\n    x\n"
+    assert format_c_macros_text(commented, 4) == commented_want
+    assert format_c_macros_text(commented_want, 4) == commented_want
+
+    let line_cmt = "// #define FAKE(x) \\\n//   body\n#define REAL(x)\\\n  x\n"
+    let line_cmt_want = "// #define FAKE(x) \\\n//   body\n#define REAL(x) \\\n    x\n"
+    assert format_c_macros_text(line_cmt, 4) == line_cmt_want
+    assert format_c_macros_text(line_cmt_want, 4) == line_cmt_want
+
+    let spaced_directive = "#  define SP(x)\\\n  x   \n"
+    let spaced_want = "#  define SP(x) \\\n    x\n"
+    assert format_c_macros_text(spaced_directive, 4) == spaced_want
+    assert format_c_macros_text(spaced_want, 4) == spaced_want
+}
+
+test "macro Enter ignores commented and raw-string defines and edits only the active macro" {
+    let cmt = Buffer.new("/tmp/fake-cmt.c", "/*\n#define OLD(x) \\\n*/\nint x;")
+    let close_pos = (cmt.doc.to_str().find("*/") ?? 0) + 2u64
+    cmt.set_caret(close_pos, false)
+    assert !macro_enter(mut cmt)
+    assert cmt.doc.to_str() == "/*\n#define OLD(x) \\\n*/\nint x;"
+
+    let raw = Buffer.new("/tmp/fake-raw.cpp", "const char *s = R\"tag(\n#define FAKE(x) \\\n)tag\";\n")
+    let fake_end = (raw.doc.to_str().find("FAKE") ?? 0) + 10u64
+    raw.set_caret(fake_end, false)
+    assert !macro_enter(mut raw)
+    assert raw.doc.to_str() == "const char *s = R\"tag(\n#define FAKE(x) \\\n)tag\";\n"
+
+    let b = Buffer.new("/tmp/two.c", "#define A(x) \\\n    old(x)\n#define B(x)")
+    b.set_caret(b.doc.len(), false)
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define A(x) \\\n    old(x)\n#define B(x) \\\n    "
+    b.insert_text("new(x)")
+    assert macro_enter(mut b)
+    assert macro_enter(mut b)
+    assert b.doc.to_str() == "#define A(x) \\\n    old(x)\n#define B(x) \\\n    new(x)\n"
+
+    assert macro_block_start(mut b, 2u64) is .Some(_)
+    assert (macro_block_start(mut b, 2u64) ?? 99u64) == 2u64
+    assert macro_block_start(mut b, 0u64) is .Some(_)
+    assert (macro_block_start(mut b, 1u64) ?? 99u64) == 0u64
+
+    let sel = Buffer.new("/tmp/sel-enter.c", "#define S(x)")
+    sel.anchor = 0u64
+    sel.caret = 3u64
+    assert !macro_enter(mut sel)
+    assert sel.doc.to_str() == "#define S(x)"
+
+    let py = Buffer.new("/tmp/fake.py", "#define NOT_C(x)")
+    py.set_caret(py.doc.len(), false)
+    assert !macro_enter(mut py)
+    assert py.doc.to_str() == "#define NOT_C(x)"
+}
+
+test "apply_formatted_text preserves selection inside macro body and undo redo" {
+    let b = Buffer.new("/tmp/sel.c", "#define X(a)\\\n  body   \nint f = 2;\n")
+    let original = b.doc.to_str()
+    let body_pos = original.find("body") ?? 0
+    b.anchor = body_pos
+    b.caret = body_pos + 4u64
+    let formatted = format_c_macros_text(original, 4)
+    assert formatted == "#define X(a) \\\n    body\nint f = 2;\n"
+    assert b.apply_formatted_text(formatted)
+    let now = b.doc.to_str()
+    let now_body = now.find("body") ?? 0
+    assert now == formatted
+    assert b.has_selection()
+    assert b.anchor == now_body
+    assert b.caret == now_body + 4u64
+    assert b.undo()
+    assert b.doc.to_str() == original
+    assert b.redo()
+    assert b.doc.to_str() == formatted
+}
+
+test "saving a canonical C macro file reports a normal save" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("gruv-cmacro-canonical")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("main.c")?
+        let raw = "#define X(x) \\\n    x\n"
+        std.sys.write_text(path, raw)?
+        let app = App.new(td.path())
+        app.cols = 120
+        app.rows = 40
+        assert app.open_path(path)
+        assert app.save_active()
+        assert std.sys.Fs.read_text(path)? == raw
+        assert app.buffers[0].doc.to_str() == raw
+        assert app.status == "saved main.c"
     }
 }

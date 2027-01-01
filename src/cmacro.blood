@@ -16,6 +16,15 @@ priv fn cm_spaces(n: u64) -> str {
 
 priv fn cm_is_hspace(c: u8) -> bool { c == ' ' || c == '\t' }
 
+priv fn cm_is_hex_digit(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn cm_is_digit_separator(tb: [u8], i: u64, n: u64) -> bool {
+    if tb[i] != '\'' || i == 0 || i + 1 >= n { return false }
+    cm_is_hex_digit(tb[i - 1]) && cm_is_hex_digit(tb[i + 1])
+}
+
 priv fn cm_trim_right(s: str) -> str {
     let tb: [u8] = s
     let end = tb.len()
@@ -98,22 +107,117 @@ priv fn cm_trailing_slash(text: str, ls: u64, le: u64) -> Option<u64> {
     .None
 }
 
+priv fn cm_text_has_crlf(text: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < text.len() {
+        if text.byte(i) == 13u8 && text.byte(i + 1) == 10u8 { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn cm_eol_after(text: str, le: u64) -> str {
+    if le < text.len() {
+        let c = text.byte(le)
+        if c == 13u8 && le + 1 < text.len() && text.byte(le + 1) == 10u8 { return "\r\n" }
+        if c == 10u8 { return "\n" }
+    }
+    if cm_text_has_crlf(text) { return "\r\n" }
+    "\n"
+}
+
+priv fn cm_next_line_has_content(text: str, le: u64) -> bool {
+    if le >= text.len() { return false }
+    let c = text.byte(le)
+    let after = if c == 13u8 {
+        if le + 1 >= text.len() || text.byte(le + 1) != 10u8 { return false }
+        le + 2
+    } else if c == 10u8 {
+        le + 1
+    } else {
+        return false
+    }
+    if after >= text.len() { return false }
+    let i = after
+    while i < text.len() && text.byte(i) != 10u8 {
+        let ch = text.byte(i)
+        if ch != 13u8 && !cm_is_hspace(ch) { return true }
+        i += 1
+    }
+    false
+}
+
 @derive(Copy)
 priv struct CmLitState {
     priv quote: u8 = 0u8
     priv block_cmt: bool = false
     priv line_cmt: bool = false
+    priv esc_next: bool = false
+    priv raw: bool = false
+    priv raw_len: u64 = 0u64
+    priv raw_lo: u64 = 0u64
+    priv raw_hi: u64 = 0u64
 }
 
-priv fn cm_scan_line_state_pos(line: str, start: CmLitState, scan_end: u64, cont: bool) -> (CmLitState, Option<u64>) {
+priv fn cm_raw_prefix(tb: [u8], n: u64, quote_idx: u64) -> bool {
+    if quote_idx == 0 || quote_idx >= n { return false }
+    if tb[quote_idx - 1] != 'R' { return false }
+    let r = quote_idx - 1
+    if r == 0 { return true }
+    let prev = tb[r - 1]
+    if !cm_is_ident_byte(prev) { return true }
+    if prev == '8' && r >= 2 && tb[r - 2] == 'u' {
+        if r == 2 { return true }
+        return !cm_is_ident_byte(tb[r - 3])
+    }
+    if prev == 'L' || prev == 'u' || prev == 'U' {
+        if r == 1 { return true }
+        return !cm_is_ident_byte(tb[r - 2])
+    }
+    false
+}
+
+priv fn cm_raw_delim_pack(tb: [u8], start: u64, len: u64) -> (u64, u64) {
+    let lo: u64 = 0
+    let j: u64 = 0
+    let pow: u64 = 1
+    while j < len && j < 8 {
+        lo = lo + tb[start + j].to_u64() * pow
+        pow = pow * 256u64
+        j += 1
+    }
+    let hi: u64 = 0
+    let pow2: u64 = 1
+    while j < len {
+        hi = hi + tb[start + j].to_u64() * pow2
+        pow2 = pow2 * 256u64
+        j += 1
+    }
+    (lo, hi)
+}
+
+priv fn cm_raw_close_end(tb: [u8], n: u64, pos: u64, dlen: u64, lo: u64, hi: u64) -> Option<u64> {
+    if pos >= n || tb[pos] != ')' { return .None }
+    let q = pos + 1u64 + dlen
+    if q >= n || tb[q] != '"' { return .None }
+    let (gl, gh) = cm_raw_delim_pack(tb, pos + 1u64, dlen)
+    if gl != lo || gh != hi { return .None }
+    .Some(q + 1u64)
+}
+
+priv fn cm_scan_details(line: str, start: CmLitState, scan_end: u64, cont: bool) -> (CmLitState, Option<u64>, u64, u64, u64) {
     let st = start
     let comment_pos: Option<u64> = .None
+    let opens: u64 = 0
+    let closes: u64 = 0
+    let leading_closes: u64 = 0
     if st.line_cmt {
         if !cont { st.line_cmt = false }
-        return (st, comment_pos)
+        return (st, comment_pos, opens, closes, leading_closes)
     }
     let tb: [u8] = line
     let n = std.num.min<u64>(scan_end, tb.len())
+    let saw_code = st.quote != 0u8 || st.raw || st.block_cmt
     let i: u64 = 0
     while i < n {
         if st.block_cmt {
@@ -125,9 +229,33 @@ priv fn cm_scan_line_state_pos(line: str, start: CmLitState, scan_end: u64, cont
             }
             continue
         }
+        if st.raw {
+            let close_opt = cm_raw_close_end(tb, n, i, st.raw_len, st.raw_lo, st.raw_hi)
+            if close_opt is .Some(_) {
+                let close_end = close_opt ?? 0
+                st.raw = false
+                st.raw_len = 0u64
+                st.raw_lo = 0u64
+                st.raw_hi = 0u64
+                i = close_end
+            } else {
+                i += 1
+            }
+            continue
+        }
         if st.quote != 0u8 {
-            if tb[i] == '\\' && i + 1 < n {
-                i += 2
+            if st.esc_next {
+                st.esc_next = false
+                i += 1
+                continue
+            }
+            if tb[i] == '\\' {
+                if i + 1 < n {
+                    i += 2
+                } else {
+                    st.esc_next = true
+                    i += 1
+                }
                 continue
             }
             if tb[i] == st.quote { st.quote = 0u8 }
@@ -141,21 +269,93 @@ priv fn cm_scan_line_state_pos(line: str, start: CmLitState, scan_end: u64, cont
         }
         if i + 1 < n && tb[i] == '/' && tb[i + 1] == '*' {
             st.block_cmt = true
+            saw_code = true
             i += 2
             continue
         }
-        if tb[i] == '"' || tb[i] == '\'' { st.quote = tb[i] }
+        if tb[i] == '"' {
+            if cm_raw_prefix(tb, n, i) {
+                let p = i + 1
+                let found = false
+                let valid = true
+                let dlen: u64 = 0
+                while p < n {
+                    let dl = p - (i + 1)
+                    if dl > 16u64 { valid = false; break }
+                    let c = tb[p]
+                    if c == '(' { dlen = dl; found = true; break }
+                    if c == ' ' || c == '\t' || c == ')' || c == '\\' || c < 32u8 || c == 127u8 {
+                        valid = false
+                        break
+                    }
+                    p += 1
+                }
+                if valid && found {
+                    let (lo, hi) = cm_raw_delim_pack(tb, i + 1, dlen)
+                    st.raw = true
+                    st.raw_len = dlen
+                    st.raw_lo = lo
+                    st.raw_hi = hi
+                    saw_code = true
+                    i = p + 1
+                    continue
+                }
+            }
+            st.quote = 34u8
+            saw_code = true
+            i += 1
+            continue
+        }
+        if tb[i] == '\'' {
+            if cm_is_digit_separator(tb, i, n) {
+                saw_code = true
+                i += 1
+                continue
+            }
+            st.quote = 39u8
+            saw_code = true
+            i += 1
+            continue
+        }
+        if tb[i] == '{' {
+            opens += 1
+            saw_code = true
+        } else if tb[i] == '}' {
+            closes += 1
+            if !saw_code { leading_closes += 1 }
+        } else if !cm_is_hspace(tb[i]) && tb[i] != 13u8 {
+            saw_code = true
+        }
         i += 1
     }
     if !cont {
         st.line_cmt = false
         st.quote = 0u8
+        st.esc_next = false
     }
-    (st, comment_pos)
+    (st, comment_pos, opens, closes, leading_closes)
 }
 
-priv fn cm_scan_line_state(line: str, start: CmLitState, scan_end: u64, cont: bool) -> CmLitState {
-    let (st, _) = cm_scan_line_state_pos(line, start, scan_end, cont)
+priv fn cm_state_before_line(b: Buffer, text: str, li: u64) -> CmLitState {
+    let st = CmLitState {}
+    let cur: u64 = 0
+    while cur < li {
+        let (ls, le) = b.line_bounds(cur)
+        let line = text[ls..le]
+        let slash_opt = cm_trailing_slash(text, ls, le)
+        let cont = slash_opt is .Some(_)
+        let scan_len = match slash_opt {
+            .Some(p) => p - ls,
+            .None => le - ls,
+        }
+        let (st2, comment_pos, opens, closes, leading_closes) = cm_scan_details(line, st, scan_len, cont)
+        let _ = comment_pos
+        let _ = opens
+        let _ = closes
+        let _ = leading_closes
+        st = st2
+        cur += 1
+    }
     st
 }
 
@@ -164,27 +364,30 @@ pub fn macro_block_start(mut b: Buffer, li: u64) -> Option<u64> {
     b.sync_lines()
     let text = b.doc.to_str()
     let start = if li < b.line_count() { li } else { return .None }
-    let mut_cur = start
+    let cur = start
     let done = false
     while !done {
-        let (ls, le) = b.line_bounds(mut_cur)
+        let (ls, le) = b.line_bounds(cur)
         let line = text[ls..le]
-        if cm_is_define_line(line) { return .Some(mut_cur) }
-        if mut_cur == 0 { return .None }
-        let (pls, ple) = b.line_bounds(mut_cur - 1)
+        if cm_is_define_line(line) {
+            let st = cm_state_before_line(b, text, cur)
+            if !st.block_cmt && !st.line_cmt && st.quote == 0u8 && !st.raw && !st.esc_next {
+                return .Some(cur)
+            }
+        }
+        if cur == 0 { return .None }
+        let (pls, ple) = b.line_bounds(cur - 1)
         match cm_trailing_slash(text, pls, ple) {
-            .Some(_) => { mut_cur -= 1 }
+            .Some(_) => { cur -= 1 },
             .None => return .None,
         }
     }
     .None
 }
 
-/// Smart Enter for C-family macros: inserts a trailing continuation backslash,
-/// splits at the caret, indents the next line, and finishes the macro when Enter
-/// is pressed on an empty continuation line.
-priv fn cm_macro_line_state(b: Buffer, text: str, macro_start: u64, li: u64) -> CmLitState {
+priv fn cm_macro_context(b: Buffer, text: str, macro_start: u64, li: u64) -> (CmLitState, i64) {
     let st = CmLitState {}
+    let depth: i64 = 0
     let cur = macro_start
     while cur < li {
         let (ls, le) = b.line_bounds(cur)
@@ -195,12 +398,30 @@ priv fn cm_macro_line_state(b: Buffer, text: str, macro_start: u64, li: u64) -> 
             .Some(p) => p - ls,
             .None => le - ls,
         }
-        st = cm_scan_line_state(line, st, scan_len, cont)
+        let (st2, comment_pos, opens, closes, leading_closes) = cm_scan_details(line, st, scan_len, cont)
+        let _ = comment_pos
+        let _ = leading_closes
+        let next_depth = depth + opens.to_i64() - closes.to_i64()
+        depth = if next_depth < 0 { 0i64 } else { next_depth }
+        st = st2
         cur += 1
     }
-    st
+    (st, depth)
 }
 
+priv fn cm_indent_units(depth: i64, leading_closes: u64) -> u64 {
+    let d = if depth < 0 { 0u64 } else { depth.to_u64() }
+    if leading_closes > 0u64 {
+        let closed = std.num.min<u64>(leading_closes, d)
+        d - closed + 1u64
+    } else {
+        d + 1u64
+    }
+}
+
+/// Smart Enter for C-family macros: inserts a trailing continuation backslash,
+/// splits at the caret, indents the next line, and finishes the macro when Enter
+/// is pressed on an empty continuation line.
 pub fn macro_enter(mut b: Buffer) -> bool {
     if b.has_selection() || !is_c_family_lang(b.lang_id) { return false }
     b.sync_lines()
@@ -212,28 +433,50 @@ pub fn macro_enter(mut b: Buffer) -> bool {
     let (ls, le) = b.line_bounds(li)
     let line = text[ls..le].clone()
     let lead_end = cm_lead_end(text, ls, le)
+    let line_lead = text[ls..lead_end].clone()
     let trimmed_line = cm_trim_both(line)
 
-    let start_opt_line = b.line_bounds(macro_start)
-    let base_lead_end = cm_lead_end(text, start_opt_line.0, start_opt_line.1)
-    let base_prefix = text[start_opt_line.0..base_lead_end].clone()
-    let base_width = cm_ws_width(text, start_opt_line.0, base_lead_end)
+    let start_line = b.line_bounds(macro_start)
+    let base_lead_end = cm_lead_end(text, start_line.0, start_line.1)
+    let base_prefix = text[start_line.0..base_lead_end].clone()
+    let base_width = cm_ws_width(text, start_line.0, base_lead_end)
+    let (line_st, depth_before) = cm_macro_context(b, text, macro_start, li)
+    let protected_line = line_st.quote != 0u8 || line_st.raw || line_st.block_cmt || line_st.line_cmt || line_st.esc_next
+    let caret = std.num.min<u64>(std.num.max<u64>(b.caret, ls), le)
+    let cur_lead_width = cm_ws_width(text, ls, lead_end)
+    let eol = cm_eol_after(text, le)
 
     if trimmed_line.len() == 0 {
-        if li <= macro_start || li == 0 { return false }
-        let (pls, ple) = b.line_bounds(li - 1)
-        let slash_pos = match cm_trailing_slash(text, pls, ple) {
-            .Some(p) => p,
-            .None => return false,
+        let expected_units = cm_indent_units(depth_before, 0u64)
+        let expected_line = "${base_prefix}${cm_spaces(expected_units * b.indent)}"
+        let placeholder_like = line.len() == 0 || line == expected_line
+        if li > macro_start && caret == le && !protected_line && placeholder_like {
+            let cut_line = li - 1u64
+            let cut = 0u64
+            let found = false
+            while !found {
+                let (pls, ple) = b.line_bounds(cut_line)
+                let slash_pos = match cm_trailing_slash(text, pls, ple) {
+                    .Some(p) => p,
+                    .None => return false,
+                }
+                if cm_trim_both(text[pls..slash_pos].clone()).len() == 0 && cut_line > macro_start {
+                    if cut_line == 0 { return false }
+                    cut_line -= 1u64
+                } else {
+                    cut = slash_pos
+                    while cut > pls && cm_is_hspace(text.byte(cut - 1)) { cut -= 1u64 }
+                    found = true
+                }
+            }
+            let replacement = "${eol}${base_prefix}"
+            b.anchor = cut
+            b.caret = le
+            if !b.replace_selection(replacement) { return false }
+            b.set_caret(cut + replacement.len(), false)
+            b.keep_goal = false
+            return true
         }
-        let mut_cut = slash_pos
-        while mut_cut > pls && cm_is_hspace(text.byte(mut_cut - 1)) { mut_cut -= 1 }
-        let replacement = "\n${base_prefix}"
-        b.anchor = mut_cut
-        b.caret = le
-        if !b.replace_selection(replacement) { return false }
-        b.keep_goal = false
-        return true
     }
 
     let slash_opt = cm_trailing_slash(text, ls, le)
@@ -242,66 +485,111 @@ pub fn macro_enter(mut b: Buffer) -> bool {
         .Some(p) => p,
         .None => le,
     }
-    let caret = std.num.min<u64>(std.num.max<u64>(b.caret, ls), le)
-    let left_raw_end = if has_cont && caret >= slash_pos { slash_pos } else { caret }
+    let caret_in_trailing = has_cont && caret >= slash_pos
+    let left_raw_end = if caret_in_trailing { slash_pos } else { caret }
     let left_raw = text[ls..left_raw_end].clone()
-    let line_lead = text[ls..lead_end].clone()
+    let full_end = if has_cont { slash_pos } else { le }
+    let (left_state, left_cmt, left_opens, left_closes, left_lead_closes) = cm_scan_details(line, line_st, left_raw_end - ls, true)
+    let _ = left_cmt
+    let _ = left_lead_closes
+    let (_, full_cmt, full_opens, full_closes, full_lead_closes) = cm_scan_details(line, line_st, full_end - ls, true)
+    let _ = full_opens
+    let _ = full_closes
+    let _ = full_lead_closes
+    let in_literal = left_state.quote != 0u8 || left_state.raw
 
-    let line_st = cm_macro_line_state(b, text, macro_start, li)
-    let (split_st, split_comment) = cm_scan_line_state_pos(line, line_st, left_raw_end - ls, true)
-    let in_literal = split_st.quote != 0u8
+    let cs_rel = full_cmt ?? 0
+    let has_line_comment = full_cmt is .Some(_)
+    let convert_comment = !in_literal && has_line_comment && caret > ls + cs_rel
 
-    let trim_le_end = le
-    while trim_le_end > ls && cm_is_hspace(text.byte(trim_le_end - 1)) { trim_le_end -= 1 }
-    let at_line_end = caret >= trim_le_end || (has_cont && caret >= slash_pos)
+    let depth_after_left_raw = depth_before + left_opens.to_i64() - left_closes.to_i64()
+    let depth_after_left = if depth_after_left_raw < 0 { 0i64 } else { depth_after_left_raw }
 
-    let cur_lead_width = cm_ws_width(text, ls, lead_end)
-    let default_next_prefix = if li == macro_start || cur_lead_width <= base_width {
-        "${base_prefix}${cm_spaces(b.indent)}"
-    } else {
-        text[ls..lead_end].clone()
-    }
-
-    let left_out = ""
+    let right_lead: u64 = 0u64
     let right_out = ""
+    let left_out = ""
+    let next_prefix_extra = ""
     let next_prefix = ""
-    let converted_comment = !in_literal && at_line_end && split_comment is .Some(_)
+    let caret_in_right = false
+    let caret_right_offset: u64 = 0u64
+    let preserve_right_cont = has_cont && cm_next_line_has_content(text, le)
+
     if in_literal {
-        if has_cont && caret >= slash_pos {
+        if caret_in_trailing {
             left_out = "${text[ls..slash_pos]}\\"
-            right_out = ""
+            if preserve_right_cont {
+                right_out = "\\"
+            }
         } else {
-            if left_raw.len() == 0 {
+            let left_content = text[ls..caret].clone()
+            if left_content.len() == 0 {
                 left_out = "\\"
             } else {
-                left_out = "${left_raw}\\"
+                left_out = "${left_content}\\"
             }
-            if has_cont {
-                right_out = text[caret..slash_pos].clone()
+            let right_raw = if has_cont {
+                text[caret..slash_pos].clone()
             } else {
-                right_out = text[caret..le].clone()
+                text[caret..le].clone()
             }
+            if preserve_right_cont {
+                right_out = "${right_raw}\\"
+            } else {
+                right_out = right_raw.clone()
+            }
+            caret_in_right = true
+            caret_right_offset = 0u64
         }
         next_prefix = ""
-    } else if converted_comment {
-        let cs_rel = split_comment ?? 0
+    } else if convert_comment {
         let cs = ls + cs_rel
-        let comment_raw = text[cs + 2..left_raw_end].clone()
-        let clean = cm_trim_both(comment_raw)
-        let safe = clean.replace("*/", "* /")
-        let block = if safe.len() == 0 { "/* */" } else { "/* ${safe} */" }
+        let split_at_lo = cs + 2u64
+        let split_at_hi = full_end
+        let split_at = std.num.min<u64>(std.num.max<u64>(caret, split_at_lo), std.num.max<u64>(split_at_hi, split_at_lo))
+        let left_comment_raw = text[split_at_lo..split_at].clone()
+        let right_comment_raw = text[split_at..split_at_hi].clone()
+        let left_clean = cm_trim_both(left_comment_raw)
+        let right_clean = cm_trim_both(right_comment_raw)
+        let left_safe = left_clean.replace("*/", "* /")
+        let right_safe = right_clean.replace("*/", "* /")
+        let left_block = if left_safe.len() == 0 {
+            "/* */"
+        } else {
+            "/* ${left_safe} */"
+        }
+        let right_block = if right_safe.len() == 0 {
+            ""
+        } else {
+            "/* ${right_safe} */"
+        }
         let pre_raw = text[ls..cs].clone()
         let pre_trim = cm_trim_right(pre_raw)
-        if pre_trim.len() == 0 {
-            left_out = "${line_lead}${block} \\"
+        if cm_trim_both(pre_trim).len() == 0 {
+            left_out = "${line_lead}${left_block} \\"
         } else {
-            left_out = "${pre_trim} ${block} \\"
+            left_out = "${pre_trim} ${left_block} \\"
         }
-        right_out = ""
-        next_prefix = default_next_prefix
+        if preserve_right_cont {
+            if right_block.len() == 0 {
+                right_out = "\\"
+            } else {
+                right_out = "${right_block} \\"
+            }
+        } else {
+            right_out = right_block.clone()
+        }
+        caret_in_right = true
+        if cm_trim_both(right_block).len() > 0 {
+            caret_right_offset = 3u64
+        } else {
+            caret_right_offset = 0u64
+        }
     } else {
-        if has_cont && caret >= slash_pos {
+        if caret_in_trailing {
             left_out = "${text[ls..slash_pos]}\\"
+            if preserve_right_cont {
+                right_out = "\\"
+            }
         } else {
             let left_trim = cm_trim_right(left_raw)
             if cm_trim_both(left_trim).len() == 0 {
@@ -309,29 +597,59 @@ pub fn macro_enter(mut b: Buffer) -> bool {
             } else {
                 left_out = "${left_trim} \\"
             }
+            let right_raw = if has_cont {
+                text[caret..slash_pos].clone()
+            } else {
+                text[caret..le].clone()
+            }
+            let right_trim = cm_trim_both(right_raw)
+            if preserve_right_cont {
+                if right_trim.len() == 0 {
+                    right_out = "\\"
+                } else {
+                    right_out = "${right_trim} \\"
+                }
+            } else {
+                right_out = right_trim.clone()
+            }
         }
-        let right_raw = if has_cont && caret >= slash_pos {
-            ""
-        } else if has_cont {
-            text[caret..slash_pos].clone()
-        } else {
-            text[caret..le].clone()
-        }
-        right_out = cm_trim_both(right_raw)
-        next_prefix = default_next_prefix
+        caret_in_right = true
+        caret_right_offset = 0u64
     }
 
-    let new_line = "${left_out}\n${next_prefix}${right_out}"
+    if !in_literal {
+        let scan_right_state = if convert_comment {
+            CmLitState {}
+        } else {
+            left_state
+        }
+        let right_scan_len = if preserve_right_cont && right_out.len() > 1u64 {
+            right_out.len() - 2u64
+        } else {
+            right_out.len()
+        }
+        let (_, res_cmt, _, _, res_lead) = cm_scan_details(right_out, scan_right_state, right_scan_len, true)
+        let _ = res_cmt
+        right_lead = res_lead
+        let units = cm_indent_units(depth_after_left, right_lead)
+        let canonical_extra = units * b.indent
+        let cur_extra = if cur_lead_width > base_width { cur_lead_width - base_width } else { 0u64 }
+        let preserve_extra = trimmed_line.len() > 0 && li != macro_start && right_lead == 0u64 && left_closes == 0u64 && cur_extra > canonical_extra
+        let chosen_extra = if preserve_extra { cur_extra } else { canonical_extra }
+        next_prefix_extra = cm_spaces(chosen_extra)
+        next_prefix = "${base_prefix}${next_prefix_extra}"
+    }
+
+    let new_line = "${left_out}${eol}${next_prefix}${right_out}"
     b.anchor = ls
     b.caret = le
     if !b.replace_selection(new_line) { return false }
-    let new_caret = ls + left_out.len() + 1 + next_prefix.len()
+    let new_caret = ls + left_out.len() + eol.len() + next_prefix.len() + (if caret_in_right { caret_right_offset } else { 0u64 })
     b.set_caret(new_caret, false)
     b.keep_goal = false
     true
 }
 
-@derive(Copy)
 priv struct CmMacroLine {
     priv ls: u64
     priv le: u64
@@ -343,13 +661,18 @@ priv struct CmMacroLine {
     priv slash_pos: u64
     priv cont: bool
     priv start_literal: bool
+    priv start_line_cmt: bool
+    priv start_block_cmt: bool
     priv end_literal: bool
+    priv opens: u64
+    priv closes: u64
+    priv leading_closes: u64
 }
 
 /// Formats every preprocessor `#define` block in C-family source text.
 /// Multi-line continuations get ` \\` endings and a consistent base indentation
 /// while preserving relative nesting and any whitespace that belongs to string
-/// literals. Code outside macros is left untouched.
+/// literals or comments. Code outside macros is left untouched.
 pub fn format_c_macros_text(text: str, indent: u64) -> str {
     let n = text.len()
     if n == 0 { return text.clone() }
@@ -360,7 +683,7 @@ pub fn format_c_macros_text(text: str, indent: u64) -> str {
         let ls = pos
         let (content_end, next_pos, has_nl, has_cr) = cm_line_bounds(text, ls)
         let line = text[ls..content_end]
-        if !st.block_cmt && !st.line_cmt && st.quote == 0u8 && cm_is_define_line(line) {
+        if !st.block_cmt && !st.line_cmt && st.quote == 0u8 && !st.raw && cm_is_define_line(line) {
             let infos: Vec<CmMacroLine> = Vec.new<CmMacroLine>()
             let st_block = st
             let cur = ls
@@ -376,10 +699,13 @@ pub fn format_c_macros_text(text: str, indent: u64) -> str {
                     .Some(p) => p,
                     .None => cend,
                 }
-                let start_lit = st_block.quote != 0u8
+                let start_lit = st_block.quote != 0u8 || st_block.raw
+                let start_lc = st_block.line_cmt
+                let start_bc = st_block.block_cmt
                 let scan_len = if cont { s_pos - cur } else { cend - cur }
-                let st_after = cm_scan_line_state(raw_line, st_block, scan_len, cont)
-                let end_lit = st_after.quote != 0u8
+                let (st_after, comment_pos, opens, closes, leading_closes) = cm_scan_details(raw_line, st_block, scan_len, cont)
+                let _ = comment_pos
+                let end_lit = st_after.quote != 0u8 || st_after.raw
                 infos.push(CmMacroLine {
                     ls: cur
                     le: cend
@@ -391,7 +717,12 @@ pub fn format_c_macros_text(text: str, indent: u64) -> str {
                     slash_pos: s_pos
                     cont: cont
                     start_literal: start_lit
+                    start_line_cmt: start_lc
+                    start_block_cmt: start_bc
                     end_literal: end_lit
+                    opens: opens
+                    closes: closes
+                    leading_closes: leading_closes
                 })
                 st_block = st_after
                 if !cont || nxt >= n {
@@ -406,7 +737,8 @@ pub fn format_c_macros_text(text: str, indent: u64) -> str {
             let idx: u64 = 1
             while idx < infos.len() {
                 let inf = infos[idx]
-                if !inf.start_literal && inf.lead_end < inf.le {
+                let protected_start = inf.start_literal || inf.start_line_cmt || inf.start_block_cmt
+                if !protected_start && inf.lead_end < inf.le {
                     if !min_found || inf.lead_width < min_lead {
                         min_lead = inf.lead_width
                         min_found = true
@@ -414,22 +746,34 @@ pub fn format_c_macros_text(text: str, indent: u64) -> str {
                 }
                 idx += 1
             }
-            let target = infos[0].lead_width + indent
-            let shift: i64 = if min_found { target.to_i64() - min_lead.to_i64() } else { 0 }
+            let base_width = infos[0].lead_width
+            let target = base_width + indent
+            let shift: i64 = if min_found { target.to_i64() - min_lead.to_i64() } else { 0i64 }
 
+            let depth: i64 = 0
             let k: u64 = 0
             while k < infos.len() {
                 let inf = infos[k]
                 let lead_raw = text[inf.ls..inf.lead_end].clone()
+                let preserve_lead = k == 0 || inf.start_literal || inf.start_line_cmt || inf.start_block_cmt
                 let lead_out = ""
-                if k == 0 || inf.start_literal {
+                if preserve_lead {
                     lead_out = lead_raw
                 } else if inf.lead_end >= inf.le {
                     lead_out = ""
                 } else {
-                    let wi = inf.lead_width.to_i64() + shift
-                    let nw = if wi < 0 { 0u64 } else { wi.to_u64() }
-                    lead_out = cm_spaces(nw)
+                    let units = cm_indent_units(depth, inf.leading_closes)
+                    let canonical = base_width + units * indent
+                    let shifted_i = inf.lead_width.to_i64() + shift
+                    let shifted = if shifted_i < 0 { 0u64 } else { shifted_i.to_u64() }
+                    let chosen = if inf.leading_closes > 0u64 {
+                        canonical
+                    } else if canonical > shifted {
+                        canonical
+                    } else {
+                        shifted
+                    }
+                    lead_out = cm_spaces(chosen)
                 }
 
                 let core = ""
@@ -460,14 +804,25 @@ pub fn format_c_macros_text(text: str, indent: u64) -> str {
                 if inf.has_nl {
                     if inf.has_cr { out.push("\r\n") } else { out.push("\n") }
                 }
+                let next_depth = depth + inf.opens.to_i64() - inf.closes.to_i64()
+                depth = if next_depth < 0 { 0i64 } else { next_depth }
                 k += 1
             }
             let last = infos[infos.len() - 1]
             pos = last.next
             st = st_block
         } else {
-            let cont = cm_trailing_slash(text, ls, content_end) is .Some(_)
-            let st_after = cm_scan_line_state(line, st, line.len(), cont)
+            let slash_opt = cm_trailing_slash(text, ls, content_end)
+            let cont = slash_opt is .Some(_)
+            let scan_len = match slash_opt {
+                .Some(p) => p - ls,
+                .None => content_end - ls,
+            }
+            let (st_after, comment_pos, opens, closes, leading_closes) = cm_scan_details(line, st, scan_len, cont)
+            let _ = comment_pos
+            let _ = opens
+            let _ = closes
+            let _ = leading_closes
             out.push(text[pos..next_pos].clone())
             st = st_after
             pos = next_pos
